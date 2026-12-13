@@ -1,0 +1,30 @@
+THIRD-PARTY SOFTWARE AND DATA
+
+Proof-Press uses or includes the following. Thanks to their authors.
+
+Tesseract OCR (included in the Windows download)
+  https://github.com/tesseract-ocr/tesseract
+  Apache License 2.0. Windows build by UB Mannheim: https://github.com/UB-Mannheim/tesseract
+  Language data (tessdata) for Spanish and English: https://github.com/tesseract-ocr/tessdata
+  Apache License 2.0.
+
+Spanish word list (dicts/es.txt.gz)
+  Expanded from the Spanish (Mexico) Hunspell dictionary of the RLA-ES project,
+  https://github.com/sbosio/rla-es
+  Available under your choice of GPL 3 or later, LGPL 3 or later, or MPL 1.1.
+
+English word list (dicts/en.txt.gz)
+  Expanded from the en_US Hunspell dictionary, built from SCOWL by Kevin Atkinson and others,
+  http://wordlist.aspell.net/  (permissive licence; see the SCOWL README).
+
+Python (included in the Windows download)
+  https://www.python.org  Python Software Foundation License.
+
+Pillow
+  https://python-pillow.org  MIT-CMU (HPND) License.
+
+Tcl/Tk (included in the Windows download)
+  https://www.tcl-lang.org  BSD-style licence.
+
+PyInstaller (used to build the Windows download)
+  https://pyinstaller.org  GPL 2 with an exception that allows distributing the programs it builds.

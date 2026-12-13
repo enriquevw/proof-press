@@ -9,10 +9,13 @@ import difflib
 import json
 import os
 import re
+import hashlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field, asdict
@@ -21,7 +24,7 @@ from pathlib import Path
 # Internal id (config folder name). The display name can change without moving anything.
 APP_ID = "clipping-review"
 APP_NAME = "Proof-Press"
-APP_VERSION = "0.8"
+APP_VERSION = "0.9"
 APP_AUTHOR = "Enrique Woolfolk"
 APP_EMAIL = "hola@enriquewoolfolk.com"
 APP_TAGLINE = "Proofread OCR'd newspaper clippings next to the image."
@@ -37,9 +40,50 @@ SYMBOL_FLAGS = [
 WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?", re.UNICODE)
 
 
+IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform.startswith("win")
+# Where the program's own files live: next to this file, or inside a bundled app (PyInstaller).
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+EXE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else APP_DIR
+
+
+def quiet_kwargs() -> dict:
+    """subprocess options so that helper programs don't flash a console window on Windows."""
+    if IS_WIN:
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+# Apps started from the Dock / Start menu don't see the Terminal's PATH, so look in the usual places too.
+EXTRA_BIN_DIRS = [
+    "/opt/local/bin", "/usr/local/bin", "/opt/homebrew/bin",                       # MacPorts, Homebrew
+    r"C:\Program Files\Tesseract-OCR", r"C:\Program Files (x86)\Tesseract-OCR",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR"),
+]
+
+
+def find_program(name: str) -> str | None:
+    exe = name + (".exe" if IS_WIN else "")
+    for d in (EXE_DIR / name, APP_DIR / name):              # bundled copy (Windows build)
+        if (d / exe).is_file():
+            return str(d / exe)
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in EXTRA_BIN_DIRS:
+        if d and Path(d, exe).is_file():
+            return str(Path(d, exe))
+    return None
+
+
 # ------------------------------------------------------------------ config
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    if os.environ.get("XDG_CONFIG_HOME"):
+        base = os.environ["XDG_CONFIG_HOME"]
+    elif IS_WIN and os.environ.get("APPDATA"):
+        base = os.environ["APPDATA"]
+    else:
+        base = str(Path.home() / ".config")
     d = Path(base) / APP_ID
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -74,9 +118,9 @@ def open_in_system(target) -> bool:
     """Open a file, folder or mailto: link with the system's default app. False if that failed."""
     target = str(target)
     try:
-        if sys.platform == "darwin":
+        if IS_MAC:
             subprocess.Popen(["open", target])
-        elif sys.platform.startswith("win"):
+        elif IS_WIN:
             os.startfile(target)                 # type: ignore[attr-defined]
         else:
             subprocess.Popen(["xdg-open", target])
@@ -183,6 +227,104 @@ def _read_wordlist(path: str | Path) -> list[str]:
     return text.splitlines()
 
 
+# ------------------------------------------------- bundled word lists (Mac / Windows)
+BUNDLED_LISTS = [APP_DIR / "dicts" / "es.txt.gz", APP_DIR / "dicts" / "en.txt.gz"]
+
+
+def _word_db_path() -> Path | None:
+    srcs = [p for p in BUNDLED_LISTS if p.exists()]
+    if not srcs:
+        return None
+    sig = hashlib.sha1("|".join(f"{p.name}:{p.stat().st_size}" for p in srcs).encode()).hexdigest()[:10]
+    return config_dir() / f"words-{sig}.sqlite"
+
+
+def build_word_db() -> Path | None:
+    """Turn the bundled word lists into a small database (once), so they need almost no memory."""
+    import gzip
+    dest = _word_db_path()
+    if dest is None or dest.exists():
+        return dest
+    tmp = dest.with_suffix(".building")
+    tmp.unlink(missing_ok=True)
+    con = sqlite3.connect(str(tmp))
+    con.execute("CREATE TABLE words (w TEXT, s TEXT, PRIMARY KEY (w, s)) WITHOUT ROWID")
+    for src in BUNDLED_LISTS:
+        if not src.exists():
+            continue
+        with gzip.open(src, "rt", encoding="utf-8") as f:
+            batch = []
+            for line in f:
+                w = line.strip().lower()
+                if w:
+                    batch.append((w, strip_accents(w)))
+                if len(batch) >= 50000:
+                    con.executemany("INSERT OR IGNORE INTO words VALUES (?, ?)", batch)
+                    batch.clear()
+            con.executemany("INSERT OR IGNORE INTO words VALUES (?, ?)", batch)
+    con.execute("CREATE INDEX isx ON words (s)")
+    con.commit()
+    con.close()
+    for old in config_dir().glob("words-*.sqlite"):                 # older versions of the lists
+        old.unlink(missing_ok=True)
+    tmp.replace(dest)
+    return dest
+
+
+class WordStore:
+    """Read-only look-ups in the bundled word database (one connection per thread)."""
+
+    def __init__(self, path: Path):
+        self.uri = path.resolve().as_uri() + "?mode=ro"
+        self._local = threading.local()
+
+    def _db(self):
+        con = getattr(self._local, "con", None)
+        if con is None:
+            con = self._local.con = sqlite3.connect(self.uri, uri=True, check_same_thread=False)
+        return con
+
+    def has(self, w: str) -> bool:
+        return self._db().execute("SELECT 1 FROM words WHERE w = ? LIMIT 1", (w,)).fetchone() is not None
+
+    def has_stripped(self, s: str) -> bool:
+        return self._db().execute("SELECT 1 FROM words WHERE s = ? LIMIT 1", (s,)).fetchone() is not None
+
+    def with_stripped(self, s: str) -> list[str]:
+        return list(dict.fromkeys(r[0] for r in self._db().execute("SELECT w FROM words WHERE s = ?", (s,))))
+
+
+class _WordSet:
+    """Behaves like a set for `in`: small in-memory words plus the bundled database."""
+
+    def __init__(self, mem: set, store: WordStore | None, stripped: bool):
+        self.mem, self.store, self.stripped = mem, store, stripped
+
+    def __contains__(self, x) -> bool:
+        if x in self.mem:
+            return True
+        if self.store is None:
+            return False
+        return self.store.has_stripped(x) if self.stripped else self.store.has(x)
+
+    def __bool__(self) -> bool:
+        return bool(self.mem) or self.store is not None
+
+    def __iter__(self):
+        return iter(self.mem)
+
+
+class _ByStripped:
+    def __init__(self, mem: dict, store: WordStore | None):
+        self.mem, self.store = mem, store
+
+    def get(self, s, default=None):
+        out = list(self.mem.get(s, []))
+        if self.store is not None:
+            out += [w for w in self.store.with_stripped(s) if w not in out]
+        return out or (default if default is not None else [])
+
+
 class Dictionary:
     """Spanish + English word lists, plus the user's own words.
 
@@ -207,12 +349,15 @@ class Dictionary:
         self.missing: list[str] = []
         self.hs_dicts: list[str] = []
         self.cache: dict[str, int] = {}
+        self.building = False                    # True while the bundled word lists are being prepared
+        self.bundled = False
 
     # --- Hunspell (handles conjugations, plurals, etc.; optional but much better)
     def _find_hunspell(self) -> None:
-        exe = shutil.which("hunspell")
+        exe = find_program("hunspell")
         have = set()
-        for d in ("/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"):
+        for d in ("/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/opt/local/share/hunspell",
+                  "/usr/local/share/hunspell", "/opt/homebrew/share/hunspell", str(Path.home() / "Library" / "Spelling")):
             have |= {p.stem for p in Path(d).glob("*.dic")} if Path(d).is_dir() else set()
         self.hs_dicts = []
         if exe:
@@ -223,7 +368,7 @@ class Dictionary:
 
     def _hs_run(self, args: list[str], text: str) -> str:
         r = subprocess.run([self.hs_exe, "-d", ",".join(self.hs_dicts)] + args, input=text,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", **quiet_kwargs())
         return r.stdout
 
     def _hs_unknown(self, words) -> set[str]:
@@ -298,7 +443,24 @@ class Dictionary:
             self.by_stripped.setdefault(s, []).append(w)
         self.reload_custom()
         self._find_hunspell()
-        has_es = any(d.startswith("es") for d in self.hs_dicts) or Path(self.SYSTEM_LISTS[0]).exists()
+        hs_es = any(d.startswith("es") for d in self.hs_dicts)
+        has_es = hs_es or Path(self.SYSTEM_LISTS[0]).exists()
+        if not hs_es and _word_db_path() is not None:           # no Hunspell Spanish (Mac / Windows): bundled lists
+            try:
+                if not _word_db_path().exists():
+                    self.building = True
+                store = WordStore(build_word_db())
+                self.words = _WordSet(self.words, store, False)
+                self.stripped = _WordSet(self.stripped, store, True)
+                self.by_stripped = _ByStripped(self.by_stripped, store)
+                self.hs_dicts = []                          # one source of truth for verdicts
+                self.bundled = True
+                self.sources.append("bundled Spanish + English word lists")
+                has_es = True
+            except (OSError, sqlite3.Error) as e:
+                sys.stderr.write(f"bundled word lists unavailable: {e}\n")
+            finally:
+                self.building = False
         if not has_es:
             self.missing.append("Spanish")
         self.loaded = bool(self.words) or bool(self.hs_dicts)
@@ -784,24 +946,39 @@ def pick_scale(width: int, upscale) -> int:
 
 
 # ----------------------------------------------------------------------- OCR
+def tesseract_exe() -> str | None:
+    return find_program("tesseract")
+
+
+def tesseract_env() -> dict:
+    env = dict(os.environ)
+    exe = tesseract_exe()
+    if exe:
+        data = Path(exe).parent / "tessdata"
+        if (EXE_DIR / "tesseract") in Path(exe).parents or (APP_DIR / "tesseract") in Path(exe).parents:
+            env["TESSDATA_PREFIX"] = str(data)          # bundled copy brings its own languages
+    return env
+
+
 def have_tesseract() -> bool:
-    return shutil.which("tesseract") is not None
+    return tesseract_exe() is not None
 
 
 def tesseract_langs() -> set[str]:
     """Languages Tesseract can read here (empty if it is missing)."""
     try:
-        r = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20)
+        r = subprocess.run([tesseract_exe() or "tesseract", "--list-langs"], capture_output=True, text=True,
+                           timeout=20, env=tesseract_env(), **quiet_kwargs())
     except (OSError, subprocess.SubprocessError):
         return set()
     return {l.strip() for l in (r.stdout + r.stderr).splitlines()[1:] if l.strip() and " " not in l.strip()}
 
 
 def tesseract_install_hint() -> str:
-    if sys.platform == "darwin":
+    if IS_MAC:
         return ("Install it with MacPorts:  sudo port install tesseract tesseract-spa tesseract-eng\n"
                 "(or with Homebrew on newer Macs:  brew install tesseract tesseract-lang)")
-    if sys.platform.startswith("win"):
+    if IS_WIN:
         return ("Install it from the UB Mannheim build (github.com/UB-Mannheim/tesseract/wiki), ticking Spanish\n"
                 "under \"Additional language data\", and let it add Tesseract to your PATH.")
     return "Install it with:  sudo apt install tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng"
@@ -812,14 +989,14 @@ def _tesseract(img, lang, psm, threads=1):
         p = Path(tmp) / "c.png"
         img.save(p)
         base = Path(tmp) / "out"
-        cmd = ["tesseract", str(p), str(base), "-l", lang]
+        cmd = [tesseract_exe() or "tesseract", str(p), str(base), "-l", lang]
         if psm:
             cmd += ["--psm", str(psm)]
         cmd += ["txt", "tsv"]
-        env = dict(os.environ)
+        env = tesseract_env()
         if threads:
             env["OMP_THREAD_LIMIT"] = str(threads)
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, **quiet_kwargs())
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or "tesseract failed")
         text = (Path(tmp) / "out.txt").read_text(encoding="utf-8")

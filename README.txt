@@ -47,8 +47,8 @@ TOOLS MENU
   Open image in system viewer
 
 FILE NAMES -> CITATIONS
-  MEXICO_SONORA_HERMOSILLO_EL-PUEBLO_1926-MARZO-16_pg1_HEADLINE_extra.png
-  becomes: El Pueblo (Hermosillo, Sonora, Mexico), 16 marzo 1926, p. 1. "HEADLINE" - extra
+  MEXICO_JALISCO_GUADALAJARA_EL-INFORMADOR_1925-MARZO-16_pg1_HEADLINE_extra.png
+  becomes: El Informador (Guadalajara, Jalisco, Mexico), 16 marzo 1925, p. 1. "HEADLINE" - extra
 
 YOUR SETTINGS (shared by all folders): ~/.config/clipping-review/
   custom_words.txt  your dictionary     fixes.txt  "wrong => right" auto-fixes at OCR time

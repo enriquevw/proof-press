@@ -10,6 +10,24 @@ It was made for Spanish and English newspapers, but works with any clippings Tes
 
 ## 1. Install
 
+**Windows 10 or 11:** download `Proof-Press-…-Windows.zip`, unzip it somewhere permanent (for
+example Documents), and double-click `Proof-Press.exe`. Everything is included, OCR too. If Windows
+says "Windows protected your PC", click **More info** then **Run anyway** (this happens because the
+app isn't from a registered publisher).
+
+**Mac (macOS 10.13 High Sierra or newer):** download `Proof-Press-…-Mac.zip`, unzip it and move
+**Proof-Press** to Applications.
+
+- It needs **Python 3** from python.org (free; version 3.13 works on 10.13 and newer). If it's
+  missing, Proof-Press offers to open the download page.
+- The first time, macOS warns that it's from an unidentified developer. On macOS 10.13 to 14,
+  right-click Proof-Press, choose **Open**, then **Open** again. On macOS 15 and newer, try to open
+  it once, then go to **System Settings ▸ Privacy & Security** and click **Open Anyway**.
+- The first start sets up an image library (needs the internet once).
+- To read text from new images (OCR), install Tesseract. On older Macs use MacPorts
+  (macports.org), then in Terminal: `sudo port install tesseract tesseract-spa tesseract-eng`.
+  With Homebrew: `brew install tesseract tesseract-lang`.
+
 **Linux (Ubuntu, Zorin, Mint…)**
 
     sudo apt install tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng \
@@ -22,10 +40,14 @@ Put the `proof-press` folder somewhere permanent, for example in your home folde
 
 Proof-Press now appears in your app menu.
 
-**Mac and Windows:** ready-to-run versions are on the way. Until then, ask Enrique.
+Tesseract (the OCR engine) is only needed to read text from new images. Proofreading clippings
+that already have text, like the samples, works without it.
 
-You only need Tesseract (the OCR engine) to read text from new images. Proofreading clippings that
-already have text works without it.
+On the Mac, the shortcuts in this guide use **Cmd** instead of Ctrl, and right-click also works as
+Ctrl+click.
+
+The very first start on Windows and Mac prepares the spell-check dictionaries, which can take up
+to a minute.
 
 
 ## 2. First start
@@ -122,8 +144,8 @@ viewer. (If a clipping says it has no image-follow map, use **Tools ▸ Build im
 
     COUNTRY_STATE_CITY_NEWSPAPER-NAME_YEAR-MONTH-DAY_pgN_HEADLINE-WORDS_note.png
 
-    MEXICO_SONORA_HERMOSILLO_EL-PUEBLO_1926-MARZO-16_pg1_GRAN-INCENDIO.png
-    → El Pueblo (Hermosillo, Sonora, Mexico), 16 marzo 1926, p. 1. "GRAN INCENDIO"
+    MEXICO_JALISCO_GUADALAJARA_EL-INFORMADOR_1925-MARZO-16_pg1_GRAN-INCENDIO.png
+    → El Informador (Guadalajara, Jalisco, Mexico), 16 marzo 1925, p. 1. "GRAN INCENDIO"
 
 Months can be numbers or names in Spanish or English. Other file names still work; they are just
 used as they are.
@@ -166,6 +188,7 @@ Your images are never changed. To start over on a clipping, use
 ## 10. Something went wrong?
 
 - **Help ▸ Open error log** shows what happened behind the scenes. Send it along with a description.
+- **Mac app doesn't start:** see `~/Library/Logs/Proof-Press.log`.
 - **Lots of red words in Spanish:** the Spanish dictionary is missing. On Linux:
   `sudo apt install hunspell hunspell-es`, then reopen Proof-Press.
 - **OCR says Tesseract is missing,** or can't read Spanish: follow the instructions in the message.

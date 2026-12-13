@@ -1,0 +1,137 @@
+# Builds the ready-to-run Windows and Mac downloads.
+#  - Every push to main: the zips appear under Actions > (this run) > Artifacts.
+#  - Publishing a GitHub Release: the zips are also attached to that release.
+name: Build apps
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write          # to attach the zips to a release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python tools
+        run: python -m pip install --upgrade pip pillow pyinstaller
+
+      - name: Get Tesseract (UB Mannheim build) with Spanish and English
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force dl | Out-Null
+          try {
+            gh release download --repo UB-Mannheim/tesseract --pattern "tesseract-ocr-w64-setup-*.exe" --dir dl
+            $setup = (Get-ChildItem dl\*.exe | Select-Object -First 1).FullName
+            Write-Host "Installing $setup"
+            Start-Process -FilePath $setup -ArgumentList "/S", "/D=C:\Tesseract-OCR" -Wait
+          } catch {
+            Write-Host "Release download failed ($_); using Chocolatey instead"
+            choco install tesseract -y --no-progress
+            Copy-Item -Recurse "C:\Program Files\Tesseract-OCR" "C:\Tesseract-OCR"
+          }
+          if (-not (Test-Path C:\Tesseract-OCR\tesseract.exe)) { throw "tesseract.exe not found after install" }
+          # Keep only the languages we use (the standard models, as on Linux)
+          $td = "C:\Tesseract-OCR\tessdata"
+          Get-ChildItem $td -Filter *.traineddata | Where-Object { $_.Name -notin @("eng.traineddata", "osd.traineddata") } | Remove-Item
+          foreach ($lang in @("spa", "eng", "osd")) {
+            if (-not (Test-Path "$td\$lang.traineddata")) {
+              Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata/raw/main/$lang.traineddata" -OutFile "$td\$lang.traineddata"
+            }
+          }
+          & C:\Tesseract-OCR\tesseract.exe --version
+          & C:\Tesseract-OCR\tesseract.exe --list-langs --tessdata-dir $td
+
+      - name: Build Proof-Press.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pyinstaller --noconfirm --clean --windowed --name Proof-Press `
+            --icon assets\proof-press.ico `
+            --add-data "assets;assets" --add-data "samples;samples" --add-data "dicts;dicts" `
+            --add-data "USER-GUIDE.md;." --add-data "CHANGELOG.txt;." --add-data "THIRD-PARTY-NOTICES.txt;." `
+            --hidden-import export_clippings --hidden-import ocr_clean --hidden-import textools `
+            review_clippings.py
+          $app = "dist\Proof-Press"
+          Copy-Item -Recurse C:\Tesseract-OCR "$app\tesseract"
+          Remove-Item -Recurse -Force "$app\tesseract\doc", "$app\tesseract\tessdata\configs", "$app\tesseract\tessdata\tessconfigs" -ErrorAction SilentlyContinue
+          Get-ChildItem "$app\tesseract" -Filter "*uninstall*" | Remove-Item -Force
+          Copy-Item USER-GUIDE.md, CHANGELOG.txt, THIRD-PARTY-NOTICES.txt $app
+          if (Test-Path LICENSE) { Copy-Item LICENSE $app }
+          Copy-Item packaging\windows\README-Windows.txt "$app\Read me first.txt"
+
+      - name: Self-test the built app (OCR, spell-check, window)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Proof-Press\Proof-Press.exe" -ArgumentList "--selftest", "$PWD\selftest.json", "--need-ocr" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
+
+      - name: Zip
+        id: zip
+        shell: pwsh
+        run: |
+          $v = python -c "import cliplib; print(cliplib.APP_VERSION)"
+          $name = "Proof-Press-$v-Windows.zip"
+          Compress-Archive -Path "dist\Proof-Press" -DestinationPath $name
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "{0:N0} MB" -f ((Get-Item $name).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Proof-Press-Windows
+          path: ${{ steps.zip.outputs.name }}
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.zip.outputs.name }}" --clobber
+
+  mac:
+    # The Mac app is plain files (it uses an installed Python), so it is assembled here and
+    # then tried on a real Mac runner.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Proof-Press.app
+        id: build
+        run: |
+          python packaging/mac/build_app.py dist
+          echo "name=$(cd dist && ls Proof-Press-*-Mac.zip)" >> "$GITHUB_OUTPUT"
+
+      - name: Self-test the app (spell-check, window; Tesseract is not installed here)
+        run: |
+          cd dist && ditto -x -k Proof-Press-*-Mac.zip unz
+          python -m pip install pillow
+          PROOF_PRESS_PYTHON="$(which python)" unz/Proof-Press.app/Contents/MacOS/Proof-Press --selftest "$PWD/selftest.json" || (cat selftest.json; cat ~/Library/Logs/Proof-Press.log; exit 1)
+          cat selftest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Proof-Press-Mac
+          path: dist/${{ steps.build.outputs.name }}
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/${{ steps.build.outputs.name }}" --clobber

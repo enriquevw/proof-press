@@ -37,7 +37,8 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 try:
     from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageTk
 except ImportError:
-    sys.exit("This needs Pillow with Tk support:  sudo apt install python3-pil.imagetk")
+    sys.exit("This needs Pillow with Tk support:  " + ("sudo apt install python3-pil.imagetk"
+             if sys.platform.startswith("linux") else "python3 -m pip install pillow"))
 
 import cliplib as c
 import ocr_clean as ocr
@@ -90,9 +91,27 @@ def make_idx(content: str):
     return idx
 
 
+# Platform keys: Cmd on the Mac, Ctrl elsewhere (Ctrl also keeps working on the Mac).
+MOD_KEY = "Command" if c.IS_MAC else "Control"
+MOD = "Cmd" if c.IS_MAC else "Ctrl"
+ALT_MASK = 0x10 if c.IS_MAC else 0x8                     # Option on the Mac, Alt elsewhere
+
+
+def bind_right_click(widget, fn):
+    """Right-click: button 3, plus button 2 and Ctrl+click on the Mac."""
+    widget.bind("<Button-3>", fn)
+    if c.IS_MAC:
+        widget.bind("<Button-2>", fn)
+        widget.bind("<Control-Button-1>", fn)
+
+
+def mod_label(text: str) -> str:
+    return text.replace("Ctrl", MOD) if c.IS_MAC else text
+
+
 LANG_CHOICES = [("Spanish", "spa"), ("Spanish + English", "spa+eng"), ("English", "eng")]
 LANG_NAMES = {"spa": "Spanish", "eng": "English"}
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = c.APP_DIR
 SAMPLES_DIR = APP_DIR / "samples"
 
 
@@ -511,7 +530,7 @@ class App:
         lines = []
         for section, rows in SHORTCUTS:
             lines.append(section.upper())
-            lines += [f"  {k:<28}{v}" for k, v in rows]
+            lines += [f"  {mod_label(k):<28}{mod_label(v)}" for k, v in rows]
             lines.append("")
         lines.append("Highlights: red = unknown word, orange = accent problem, yellow = odd symbol, blue = extra space.")
         self.text_window(f"{c.APP_NAME}: keyboard shortcuts", "\n".join(lines), "720x560")
@@ -538,16 +557,20 @@ class App:
 
     def poll_dict(self):
         if not self.dic_ready:
+            if self.dic.building:
+                self.legend.config(text="Preparing the spell-check dictionaries (first start only, may take a minute)…")
             self.root.after(300, self.poll_dict)
             return
         self.analyze()
+        linux = sys.platform.startswith("linux")
         if "Spanish" in self.dic.missing:
-            self.legend.config(text="No Spanish dictionary found, so Spanish words show red. Fix: sudo apt install hunspell hunspell-es hunspell-en-us  (then reopen)",
-                               fg="#b00020")
+            fix = "  Fix: sudo apt install hunspell hunspell-es hunspell-en-us  (then reopen)" if linux else ""
+            self.legend.config(text="No Spanish dictionary found, so Spanish words show red." + fix, fg="#b00020")
         elif self.dic.loaded:
             self.legend.config(text="red = not Spanish/English · orange = accent problem · yellow = odd symbol · blue = extra space   (F8: next)")
         else:
-            self.legend.config(text="Spell-check off: sudo apt install wspanish wamerican  ·  yellow = odd symbol · blue = extra space")
+            fix = "sudo apt install wspanish wamerican  ·  " if linux else ""
+            self.legend.config(text=f"Spell-check off: {fix}yellow = odd symbol · blue = extra space")
 
     # --------------------------------------------------------------------- UI
     def build_ui(self):
@@ -713,7 +736,7 @@ class App:
         cv.bind("<B1-Motion>", self.on_motion)
         cv.bind("<ButtonRelease-1>", self.on_release)
         cv.bind("<Double-Button-1>", self.on_double)
-        cv.bind("<Button-3>", self.on_right)
+        bind_right_click(cv, self.on_right)
         cv.bind("<Button-4>", lambda e: cv.yview_scroll(-3, "units"))
         cv.bind("<Button-5>", lambda e: cv.yview_scroll(3, "units"))
         cv.bind("<Control-Button-4>", lambda e: self.zoom_by(1.15))
@@ -742,7 +765,7 @@ class App:
         t.bind("<<Modified>>", self.on_modified)
         t.bind("<KeyRelease>", lambda e: self.update_follow())
         t.bind("<ButtonRelease-1>", lambda e: self.update_follow())
-        t.bind("<Button-3>", self.text_menu)
+        bind_right_click(t, self.text_menu)
         for seq, fn in (("<Control-Return>", self.save_next), ("<Control-Shift-Return>", lambda: self.go(-1)),
                         ("<Alt-Right>", lambda: self.go(+1)), ("<Alt-Left>", lambda: self.go(-1)),
                         ("<F8>", lambda: self.jump_suspect(True)), ("<Shift-F8>", lambda: self.jump_suspect(False)),
@@ -750,17 +773,24 @@ class App:
                         ("<Control-plus>", lambda: self.change_size(+1)),
                         ("<Control-equal>", lambda: self.change_size(+1)), ("<Control-minus>", lambda: self.change_size(-1)),
                         ("<Control-0>", lambda: self.set_size(13))):
-            t.bind(seq, lambda e, f=fn: (f(), "break")[1])
-            root.bind(seq, lambda e, f=fn: (f(), "break")[1])
-        t.bind("<Control-Key>", self.on_ctrl_key_text)   # copy / paste / select all / undo / save / find
-        root.bind("<Control-Key>", self.on_ctrl_key_root)
+            for sq in {seq, seq.replace("<Control-", f"<{MOD_KEY}-")}:
+                t.bind(sq, lambda e, f=fn: (f(), "break")[1])
+                root.bind(sq, lambda e, f=fn: (f(), "break")[1])
+        for mod in {"Control", MOD_KEY}:
+            t.bind(f"<{mod}-Key>", self.on_ctrl_key_text)   # copy / paste / select all / undo / save / find
+            root.bind(f"<{mod}-Key>", self.on_ctrl_key_root)
         root.bind("<FocusIn>", self.on_focus)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def build_menubar(self):
         bar = tk.Menu(self.root)
+        if c.IS_MAC:                                     # the Mac's application menu: About goes here
+            app_menu = tk.Menu(bar, name="apple", tearoff=0)
+            app_menu.add_command(label=f"About {c.APP_NAME}", command=self.show_about)
+            bar.add_cascade(menu=app_menu)
+            self.root.createcommand("tk::mac::Quit", self.close)      # Cmd+Q asks about unsaved edits too
         fm = tk.Menu(bar, tearoff=0)
-        fm.add_command(label="Open folder…", accelerator="Ctrl+O", command=self.open_folder_dialog)
+        fm.add_command(label="Open folder…", accelerator=f"{MOD}+O", command=self.open_folder_dialog)
         self.recent_menu = tk.Menu(fm, tearoff=0)
         fm.add_cascade(label="Recent folders", menu=self.recent_menu)
         fm.add_command(label="Show folder in file manager", command=lambda: self.open_path(self.folder))
@@ -769,7 +799,7 @@ class App:
         fm.add_separator()
         fm.add_command(label="Export master text + names index…", command=self.export)
         fm.add_separator()
-        fm.add_command(label="Quit", accelerator="Ctrl+Q", command=self.close)
+        fm.add_command(label="Quit", accelerator=f"{MOD}+Q", command=self.close)
         bar.add_cascade(label="File", menu=fm)
         hm = tk.Menu(bar, tearoff=0)
         hm.add_command(label="User guide", command=self.show_guide)
@@ -828,7 +858,7 @@ class App:
             pass
         sys.stderr.write(msg)
         try:
-            self.note(f"Something went wrong ({str(val)[:80]}). Details: ~/.config/{c.APP_ID}/errors.log", 12000)
+            self.note(f"Something went wrong ({str(val)[:80]}). Details: Help ▸ Open error log", 12000)
         except Exception:
             pass
 
@@ -1048,7 +1078,7 @@ class App:
         self.analyze()
         self.show_status()
         if not quiet:
-            self.note("Changes discarded (Ctrl+Z brings them back).", 5000)
+            self.note(f"Changes discarded ({MOD}+Z brings them back).", 5000)
 
     def manual_save(self):
         self.note("Saved." if self.save_text(keep=True) else "Nothing new to save.", 2500)
@@ -1136,7 +1166,7 @@ class App:
         return None
 
     def on_ctrl_key_text(self, e):
-        if e.state & 0x8:                               # Alt held
+        if e.state & ALT_MASK:                          # Alt / Option held
             return None
         k = self.key_letter(e)
         if k is None:
@@ -1171,7 +1201,7 @@ class App:
             cls = e.widget.winfo_class()
         except (tk.TclError, AttributeError):
             return None
-        if cls in ("Text", "Entry", "TEntry", "TCombobox") or e.state & 0x8:
+        if cls in ("Text", "Entry", "TEntry", "TCombobox") or e.state & ALT_MASK:
             return None
         k = self.key_letter(e)
         if k == "s":
@@ -1644,7 +1674,7 @@ class App:
                     t.insert("1.0", new)
                 t.mark_set("insert", f"1.0+{len(pref)}c")
                 t.see("insert")
-                self.note("Spacing cleaned (Ctrl+Z undoes it).")
+                self.note(f"Spacing cleaned ({MOD}+Z undoes it).")
             else:
                 changes = []
                 for p, txt in sources():
@@ -2308,12 +2338,73 @@ def welcome() -> str:
     return chosen["folder"]
 
 
+def selftest(report_path: str) -> int:
+    """Check a built copy of the app without opening its window: used by the automatic builds.
+
+    Writes a JSON report and returns 0 if everything essential works.
+    """
+    import json
+    import tempfile
+    r = {"version": c.APP_VERSION, "platform": sys.platform, "python": sys.version.split()[0],
+         "frozen": bool(getattr(sys, "frozen", False)), "app_dir": str(c.APP_DIR)}
+    ok = True
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        r["tk"] = root.tk.call("info", "patchlevel")
+        root.destroy()
+    except Exception as e:
+        r["tk"], ok = f"FAILED: {e}", False
+    r["samples"] = len(c.list_images(SAMPLES_DIR)) if SAMPLES_DIR.is_dir() else 0
+    r["guide"] = (APP_DIR / "USER-GUIDE.md").exists()
+    tmp = Path(tempfile.mkdtemp())
+    os.environ.setdefault("XDG_CONFIG_HOME", str(tmp / "config"))
+    try:
+        d = c.Dictionary().load()
+        r["dictionary"] = {"sources": d.sources, "missing": d.missing, "hunspell": d.hs_dicts, "bundled": d.bundled,
+                           "renunció": d.status("renunció"), "insurrecclonado": d.status("insurrecclonado")}
+        ok &= not d.missing and d.status("renunció") == 0 and d.status("insurrecclonado") == 2
+    except Exception as e:
+        r["dictionary"], ok = f"FAILED: {e}", False
+    r["tesseract"] = c.tesseract_exe()
+    r["tesseract_langs"] = sorted(c.tesseract_langs())
+    need_ocr = "--need-ocr" in sys.argv
+    if r["tesseract"]:
+        try:
+            folder = tmp / "clips"
+            folder.mkdir()
+            src = next(p for p in c.list_images(SAMPLES_DIR) if "ORDERED-TO-ROW" in p.name)
+            shutil.copy2(src, folder / src.name)
+            shutil.copy2(src, folder / ("copy-" + src.name))           # two images: exercises the worker processes
+            tasks = ocr.plan_tasks(folder, "eng", columns=False, log=lambda m: None)
+            res = ocr.run_batch(folder, tasks, "eng", jobs=2, log=lambda m: None)
+            text = (folder / "clean" / (src.stem + ".txt")).read_text(encoding="utf-8")
+            r["ocr"] = {"done": len(res["done"]), "errors": res["errors"], "text": text[:80]}
+            ok &= len(res["done"]) == 2 and "lifeboat" in text
+        except Exception as e:
+            r["ocr"], ok = f"FAILED: {e}", False
+    elif need_ocr:
+        ok = False
+    r["ok"] = bool(ok)
+    Path(report_path).write_text(json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8")
+    return 0 if ok else 1
+
+
 def main():
     import multiprocessing
     multiprocessing.freeze_support()                     # needed once the app is bundled (Windows / Mac)
+    for name in ("stdout", "stderr"):                    # a windowed Windows app has no console to print to
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w"))
+    # Finder on older macOS adds a "-psn_…" argument; options start with "--".
+    args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
+    if "--selftest" in args:
+        i = args.index("--selftest")
+        sys.exit(selftest(args[i + 1] if i + 1 < len(args) else "selftest.json"))
+    args = [a for a in args if not a.startswith("--")]
     last = c.load_settings().get("last_folder")
-    if len(sys.argv) > 1:
-        folder = sys.argv[1]
+    if args:
+        folder = args[0]
     elif has_work(Path(".")):
         folder = "."
     elif last and has_work(Path(last)):                # reopen where you left off

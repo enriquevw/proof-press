@@ -16,8 +16,8 @@ Matching ignores case and accents and also catches near-misses caused by OCR; th
 "fuzzy" so you can check them against the image.
 
 Citations: file names written like
-    MÉXICO_SONORA_HERMOSILLO_EL-PUEBLO_1926-MARZO-16_pg1_HEADLINE-WORDS_extra.png
-become  El Pueblo (Hermosillo, Sonora, México), 16 marzo 1926, p. 1. "HEADLINE WORDS"
+    MÉXICO_JALISCO_GUADALAJARA_EL-INFORMADOR_1925-MARZO-16_pg1_HEADLINE-WORDS_extra.png
+become  El Informador (Guadalajara, Jalisco, México), 16 marzo 1925, p. 1. "HEADLINE WORDS"
 Other file names are used as they are.
 """
 import argparse

@@ -56,4 +56,6 @@ if __name__ == "__main__":
     for n in (512, 256, 128, 64, 48, 32):
         big.resize((n, n), Image.LANCZOS).save(out / f"proof-press-{n}.png")
     big.save(out / "proof-press.png")
+    big.save(out / "proof-press.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    big.save(out / "proof-press.icns")                  # Mac app icon
     print("ok")
