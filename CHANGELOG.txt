@@ -1,5 +1,13 @@
 PROOF-PRESS CHANGELOG
 
+0.5  (2026-12-13)
+  New
+  - Keep or discard edits to reviewed clippings. The status bar shows "edited" as soon as the text differs
+    from when you opened the clipping. On a reviewed clipping, edits are no longer autosaved: when you
+    leave it (Next, Previous, Go to, closing, or a tool that rewrites files) you are asked
+    Keep changes / Discard changes / Cancel. Save & Next, Ctrl+S and ticking "Reviewed" keep without asking.
+  - Tools > Discard changes since opening this clipping (any clipping; Ctrl+Z brings the changes back).
+
 0.4.1  (2026-12-12)
   Fixed
   - One Ctrl+Z now undoes a whole replacement (paste over a selection, change case, special characters,

@@ -88,6 +88,9 @@ def make_idx(content: str):
     return idx
 
 
+CANCEL = object()                                        # save_text() result when the user cancels
+
+
 class App:
     def __init__(self, folder: str):
         self.folder = Path(folder).resolve()
@@ -113,6 +116,7 @@ class App:
         self.zoom = 1.0
         self.loading = False
         self.saved_content = ""
+        self.opened_content = ""                         # text as it was when the clipping was opened
         self.boxes = None
         self.line_boxes = {}
         self.align = None
@@ -234,6 +238,7 @@ class App:
         m.add_command(label="Clean spacing (double spaces…)…", command=self.clean_spacing)
         m.add_command(label="Special characters…", command=self.special_chars)
         m.add_command(label="Open image in system viewer", command=self.open_image)
+        m.add_command(label="Discard changes since opening this clipping", command=self.discard_changes)
         m.add_command(label="Revert this clipping to fresh OCR text", command=self.revert_raw)
         m.add_command(label="Build image-follow map (keeps your text)", command=self.build_map)
         m.add_separator()
@@ -477,6 +482,8 @@ class App:
         state = "reviewed" if it.name in self.reviewed else "not reviewed"
         done = sum(1 for p in self.items if p.name in self.reviewed)
         pos = f"{self.visible.index(self.index) + 1}/{len(self.visible)} shown · " if self.index in self.visible else ""
+        if self.is_edited():
+            state += " · edited, not saved yet" if self.is_held() else " · edited"
         s = f"{self.index + 1}/{len(self.items)} · {it.name} · {state} · {done} of {len(self.items)} reviewed"
         if pos and self.filter_var.get() != "All":
             s = pos + s
@@ -506,6 +513,7 @@ class App:
         self.adjust_now(render=False)
         self.fit_width()
         self.saved_content = self.clean_path().read_text(encoding="utf-8").rstrip("\n") + "\n"
+        self.opened_content = self.saved_content
         self.text.delete("1.0", "end")
         self.text.insert("1.0", self.saved_content.rstrip("\n"))
         self.text.edit_reset()
@@ -543,27 +551,110 @@ class App:
         self.align_dirty = True
         self.analyze()
 
-    def save_text(self):
-        content = self.text.get("1.0", "end-1c").rstrip() + "\n"
+    def current_text(self):
+        return self.text.get("1.0", "end-1c").rstrip() + "\n"
+
+    def is_edited(self):
+        """True when the text differs from how it was when this clipping was opened."""
+        return bool(self.opened_content) and self.current_text() != self.opened_content
+
+    def is_held(self):
+        """Edits to a reviewed clipping wait for Keep / Discard instead of being saved automatically."""
+        return self.items[self.index].name in self.reviewed and self.is_edited()
+
+    def _write(self, content):
         if content != self.saved_content:
             self.clean_path().write_text(content, encoding="utf-8")
             self.saved_content = content
             return True
         return False
 
+    def save_text(self, keep=False, background=False):
+        """Save the text. Returns True if written, False if nothing was written, CANCEL if the user cancelled."""
+        content = self.current_text()
+        if content == self.saved_content and not self.is_held():
+            return False
+        if self.is_held() and not keep:
+            if background:
+                return False                             # autosave never overwrites a reviewed clipping
+            choice = self.ask_keep_discard()
+            if choice is None:
+                return CANCEL
+            if choice == "discard":
+                self.discard_changes(quiet=True)
+                return False
+        written = self._write(content)
+        self.opened_content = content                    # what was kept is the new starting point
+        self.show_status()
+        return written
+
+    def settle(self):
+        """Resolve pending edits before an action. False means the user cancelled."""
+        return self.save_text() is not CANCEL
+
+    def ask_keep_discard(self):
+        """Keep / Discard / Cancel for edits to a reviewed clipping. Returns "keep", "discard" or None."""
+        name = self.items[self.index].name
+        win = tk.Toplevel(self.root)
+        win.title("Reviewed clipping changed")
+        win.transient(self.root)
+        win.resizable(False, False)
+        result = {"v": None}
+        tk.Label(win, justify="left", padx=16, pady=12,
+                 text=f"{name} is marked reviewed, and its text has changed since you opened it.\n\n"
+                      "Keep the changes, or discard them and go back to the reviewed text?").pack()
+        b = tk.Frame(win, pady=10)
+        b.pack()
+
+        def pick(v):
+            result["v"] = v
+            win.destroy()
+        tk.Button(b, text="Keep changes", default="active", command=lambda: pick("keep")).pack(side="left", padx=6)
+        tk.Button(b, text="Discard changes", command=lambda: pick("discard")).pack(side="left", padx=6)
+        tk.Button(b, text="Cancel", command=lambda: pick(None)).pack(side="left", padx=6)
+        win.bind("<Return>", lambda e: pick("keep"))
+        win.bind("<Escape>", lambda e: pick(None))
+        win.protocol("WM_DELETE_WINDOW", lambda: pick(None))
+        win.update_idletasks()
+        win.grab_set()
+        win.focus_force()
+        self.root.wait_window(win)
+        return result["v"]
+
+    def discard_changes(self, quiet=False):
+        """Go back to the text as it was when this clipping was opened (Ctrl+Z brings the changes back)."""
+        if not self.is_edited():
+            if not quiet:
+                self.note("No changes to discard.", 2500)
+            return
+        t = self.text
+        with self.one_undo_step():
+            t.delete("1.0", "end")
+            t.insert("1.0", self.opened_content.rstrip("\n"))
+        t.mark_set("insert", "1.0")
+        self._write(self.opened_content)
+        self.align_dirty = True
+        self.analyze()
+        self.show_status()
+        if not quiet:
+            self.note("Changes discarded (Ctrl+Z brings them back).", 5000)
+
     def manual_save(self):
-        self.note("Saved." if self.save_text() else "Nothing new to save.", 2500)
+        self.note("Saved." if self.save_text(keep=True) else "Nothing new to save.", 2500)
 
     def set_reviewed(self, name, value):
         (self.reviewed.add if value else self.reviewed.discard)(name)
         c.write_reviewed(self.folder, self.reviewed)
 
     def toggle_reviewed(self):
+        if self.rev_var.get():
+            self.save_text(keep=True)                    # marking it reviewed accepts the current text
         self.set_reviewed(self.items[self.index].name, self.rev_var.get())
         self.refresh_visible()
 
     def go(self, delta, mark=False):
-        self.save_text()
+        if (self.save_text(keep=True) if mark else self.save_text()) is CANCEL:
+            return
         if mark:
             self.set_reviewed(self.items[self.index].name, True)
         cur = self.index
@@ -600,18 +691,20 @@ class App:
         if target is None:
             self.note(f"Nothing matches “{q}”.")
             return
-        self.save_text()
+        if not self.settle():
+            return
         if target not in self.visible:
             self.filter_var.set("All")
         self.load(target)
 
     def autosave(self):
-        if self.save_text():
+        if self.save_text(background=True):
             self.note("autosaved " + time.strftime("%H:%M"), 3000)
         self.root.after(60000, self.autosave)
 
     def close(self):
-        self.save_text()
+        if not self.settle():
+            return
         self.settings["geometry"] = self.root.geometry()
         c.save_settings(self.settings)
         self.root.destroy()
@@ -767,6 +860,8 @@ class App:
             t.tag_add("unk", *unk)
         self.suspects = (len(flag) // 2, len(acc) // 2, len(unk) // 2, len(dbl) // 2)
         self.refresh_find_hl()
+        if hasattr(self, "status"):
+            self.show_status()
 
     def jump_suspect(self, forward=True):
         t = self.text
@@ -998,7 +1093,8 @@ class App:
         info.grid(row=5, column=0, columnspan=3, pady=4)
 
         def targets():
-            self.save_text()
+            if not self.settle():
+                return []
             return [self.clean_path()] if v["scope"].get() == "this" else [self.clean_path(i) for i in range(len(self.items))]
 
         def preview():
@@ -1069,7 +1165,8 @@ class App:
         if w is not None and w.winfo_exists():
             w.lift()
             return
-        self.save_text()
+        if not self.settle():
+            return
         win = self.spacing_win = tk.Toplevel(self.root)
         win.title("Clean spacing")
         win.transient(self.root)
@@ -1096,7 +1193,8 @@ class App:
         def sources():
             if scope.get() == "this":
                 return [(None, self.text.get("1.0", "end-1c"))]
-            self.save_text()
+            if not self.settle():
+                return []
             return [(self.clean_path(i), self.clean_path(i).read_text(encoding="utf-8")) for i in range(len(self.items))]
 
         def count():
@@ -1427,7 +1525,8 @@ class App:
     def enter_split(self):
         if self.job_running:
             return
-        self.save_text()
+        if not self.settle():
+            return
         it = self.items[self.index]
         self.layout = c.load_layout(self.folder, it.stem)
         if self.layout is None:
@@ -1514,7 +1613,8 @@ class App:
     def run_ocr(self, boxes_only=False):
         if self.job_running or self.layout is None:
             return
-        self.save_text()
+        if not self.settle():
+            return
         it = self.items[self.index]
         lay = c.Layout(mode=self.mode_var.get(), header_y=self.layout.header_y if self.hdr_var.get() else None,
                        cuts=sorted(int(x) for x in self.layout.cuts), auto=False, size=[self.pil_base.width, self.pil_base.height])
@@ -1594,7 +1694,8 @@ class App:
         if not messagebox.askyesno("Revert", "Replace the text with a fresh clean-up of the raw OCR?\n"
                                    "Your current text is kept as a .bak file.", parent=self.root):
             return
-        self.save_text()
+        if not self.settle():
+            return
         cp = self.clean_path()
         shutil.copy2(cp, cp.with_name(cp.name + ".bak"))
         text = c.postprocess(raw.read_text(encoding="utf-8"), self.dic if self.dic.loaded else None)
@@ -1606,7 +1707,8 @@ class App:
         if not self.dic.loaded:
             messagebox.showinfo("Split words", "The dictionaries are still loading (or missing).", parent=self.root)
             return
-        self.save_text()
+        if not self.settle():
+            return
         win = tk.Toplevel(self.root)
         win.title("Fix split words")
         win.transient(self.root)
@@ -1632,7 +1734,8 @@ class App:
         cands = []                                       # (path, a, b, joined, context)
 
         def fill():
-            self.save_text()
+            if not self.settle():
+                return
             cands.clear()
             lb.delete(0, "end")
             paths = [self.clean_path()] if scope.get() == "this" else [self.clean_path(i) for i in range(len(self.items))]
@@ -1689,7 +1792,8 @@ class App:
 
     # ------------------------------------------------------------ export, files
     def export(self):
-        self.save_text()
+        if not self.settle():
+            return
         try:
             import export_clippings as ex
         except ImportError:

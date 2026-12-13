@@ -54,3 +54,5 @@ YOUR SETTINGS (shared by all folders): ~/.config/clipping-review/
 Made next to your images: raw/ clean/ boxes/ layouts/ exports/ reviewed.txt review_flags.txt
 Safety: reviewed clippings are never redone by --force; replaced text is kept as .bak;
         Find&Replace / Clean spacing on all clippings keep copies in clean/.undo/.
+Reviewed clippings: edits are not autosaved. Leaving the clipping asks Keep / Discard / Cancel
+        (Save & Next and Ctrl+S keep). Tools > Discard changes goes back to the text as you opened it.
