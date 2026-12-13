@@ -1,5 +1,25 @@
 PROOF-PRESS CHANGELOG
 
+0.4  (2026-10-18)
+  New
+  - Change case on the selection: ALL CAPS, Sentence case, Title Caps (English / Spanish small words).
+    Toolbar "Case" menu and right-click menu; does nothing without a selection. Names from your dictionary
+    and names.txt keep their capitals.
+  - Clean spacing tool (Tools): counts and fixes double spaces, line-edge spaces, tabs and space before
+    punctuation, for this clipping or all (with undo copies). Extra spaces and tabs are highlighted blue
+    and F8 jumps to them.
+  - Special characters palette (Tools, or "More..." under the text): º ª ° № § ¶ † ‡ • · fractions, ligatures.
+  - Double-click the image to open the original file in the system image viewer
+    (also Tools > Open image in system viewer).
+  - Find / Replace: Ctrl+F (Ctrl+H still works), Find next / previous with F3 / Shift+F3, matches highlighted,
+    single "Replace" button.
+  - Keyboard: Ctrl+C / X / V, Ctrl+A, Ctrl+Z / Ctrl+Y, Ctrl+S.
+  Fixed
+  - Copy / paste shortcuts now work (also with non-Latin keyboard layouts); paste replaces the selection.
+  - Enter in the "Go to #/name" box now jumps (including the keypad Enter key).
+  - Problems inside the window are written to ~/.config/clipping-review/errors.log instead of vanishing.
+  Files: review_clippings.py (replaced), textools.py (new), README.txt, CHANGELOG.txt.
+
 0.3  (baseline)
   OCR with column detection, review window with image-follows-text, dictionary / spell-check highlights,
   Find & Replace, split-word fixer, Re-OCR with draggable column lines, export with citations and names index.

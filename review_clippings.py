@@ -7,12 +7,14 @@ Run it from the folder with the clippings (after ocr_clean.py):
     python3 review_clippings.py /path/to/folder
 
 Highlights in the text:  red = word not in Spanish or English, orange = valid only if accents are ignored,
-yellow = odd symbol.  F8 / Shift+F8 jump to the next / previous one.  Right-click a word for suggestions
-or to add it to your dictionary.
+yellow = odd symbol, blue = extra space or tab.  F8 / Shift+F8 jump to the next / previous one.
+Right-click a word for suggestions or to add it to your dictionary.
 
 Keys:  Ctrl+Enter  save, mark reviewed, next        Alt+Right  skip ahead (nothing marked)
        Alt+Left    previous                          F8 / Shift+F8  next / previous suspicious spot
-       Ctrl+H      find / replace                    Ctrl +/-  text size       Ctrl+wheel  zoom image
+       Ctrl+F / Ctrl+H  find / replace               F3 / Shift+F3  find next / previous
+       Ctrl+C / X / V / A / Z / Y  copy, cut, paste, select all, undo, redo     Ctrl+S  save
+       Ctrl +/-  text size       Ctrl+wheel  zoom image       Double-click image  open it in your image viewer
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import unicodedata
 from bisect import bisect_right
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
@@ -35,6 +38,7 @@ except ImportError:
     sys.exit("This needs Pillow with Tk support:  sudo apt install python3-pil.imagetk")
 
 import cliplib as c
+import textools as tt
 
 PRESETS = {
     "Light": ("#ffffff", "#1a1a1a"),
@@ -51,11 +55,36 @@ INSERT_CHARS = ["—", "–", "¿", "¡", "«", "»", "“", "”", "‘", "’"
 VOWELS = ["á", "é", "í", "ó", "ú"]
 FILTERS = ["All", "Unreviewed", "Reviewed", "Flagged"]
 
+# Special characters palette (Tools > Special characters...). Add your own characters to these lines.
+SPECIAL_SETS = [
+    ("Ordinals and marks", "º ª ° № § ¶ † ‡ • ·"),
+    ("Fractions", "½ ¼ ¾ ⅓ ⅔"),
+    ("Ligatures", "æ Æ œ Œ ﬁ ﬂ ﬀ ﬃ ﬄ ß"),
+]
+
+# Linux (X11) hardware keycodes, so Ctrl shortcuts still work with a non-Latin keyboard layout.
+LETTER_KEYCODES = {38: "a", 54: "c", 55: "v", 53: "x", 39: "s", 41: "f", 43: "h", 52: "z", 29: "y"}
+ENTER_KEYSYMS = ("Return", "KP_Enter", "ISO_Enter")
+ENTER_KEYCODES = (36, 104)
+
 
 def blend(c1: str, c2: str, t: float) -> str:
     a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
     b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def make_idx(content: str):
+    """Function turning a character offset in `content` into a Tk 'line.column' index."""
+    starts, pos = [], 0
+    for ln in content.split("\n"):
+        starts.append(pos)
+        pos += len(ln) + 1
+
+    def idx(off):
+        i = bisect_right(starts, off) - 1
+        return f"{i + 1}.{off - starts[i]}"
+    return idx
 
 
 class App:
@@ -96,6 +125,9 @@ class App:
         self.layout = None
         self.job_q: queue.Queue = queue.Queue()
         self.job_running = False
+        self.find_win = None
+        self.chars_win = None
+        self.spacing_win = None
 
         self.build_ui()
         self.apply_theme()
@@ -127,13 +159,14 @@ class App:
             self.legend.config(text="No Spanish dictionary found, so Spanish words show red. Fix: sudo apt install hunspell hunspell-es hunspell-en-us  (then reopen)",
                                fg="#b00020")
         elif self.dic.loaded:
-            self.legend.config(text="red = not Spanish/English · orange = accent problem · yellow = odd symbol   (F8: next)")
+            self.legend.config(text="red = not Spanish/English · orange = accent problem · yellow = odd symbol · blue = extra space   (F8: next)")
         else:
-            self.legend.config(text="Spell-check off: sudo apt install wspanish wamerican  ·  yellow = odd symbol")
+            self.legend.config(text="Spell-check off: sudo apt install wspanish wamerican  ·  yellow = odd symbol · blue = extra space")
 
     # --------------------------------------------------------------------- UI
     def build_ui(self):
         self.root = root = tk.Tk(className="Proof-press")
+        root.report_callback_exception = self.on_tk_error
         root.title(c.APP_NAME)
         try:
             icon = Path(__file__).resolve().parent / "assets" / "proof-press-256.png"
@@ -148,6 +181,11 @@ class App:
         self.font_families["Mono"] = self.font_families["Mono"] or "TkFixedFont"
         self.font = tkfont.Font(family=self.font_families.get(self.settings["font"]) or "TkDefaultFont",
                                 size=int(self.settings["size"]))
+
+        # find / replace state (kept while the window is closed, so F3 keeps working)
+        self.fr = {"find": tk.StringVar(), "repl": tk.StringVar(), "word": tk.BooleanVar(value=True),
+                   "case": tk.BooleanVar(value=True), "scope": tk.StringVar(value="this")}
+        self.fr["find"].trace_add("write", lambda *a: self.refresh_find_hl())
 
         # --- bottom bar (packed first so it keeps its space)
         bottom = tk.Frame(root)
@@ -184,11 +222,17 @@ class App:
         tk.Button(top, text="A−", width=3, command=lambda: self.change_size(-1)).pack(side="left")
         tk.Button(top, text="A+", width=3, command=lambda: self.change_size(+1)).pack(side="left", padx=(2, 12))
         tk.Button(top, text="Find / Replace", command=self.find_replace).pack(side="left")
+        mb = tk.Menubutton(top, text="Case ▾", relief="raised")
+        mb["menu"] = self.build_case_menu(mb)
+        mb.pack(side="left", padx=4)
         tk.Button(top, text="Re-OCR…", command=self.enter_split).pack(side="left", padx=4)
         mb = tk.Menubutton(top, text="Tools ▾", relief="raised")
         m = tk.Menu(mb, tearoff=0)
         m.add_command(label="Export master text + names index…", command=self.export)
         m.add_command(label="Fix split words (liber tad → libertad)…", command=self.split_words)
+        m.add_command(label="Clean spacing (double spaces…)…", command=self.clean_spacing)
+        m.add_command(label="Special characters…", command=self.special_chars)
+        m.add_command(label="Open image in system viewer", command=self.open_image)
         m.add_command(label="Revert this clipping to fresh OCR text", command=self.revert_raw)
         m.add_command(label="Build image-follow map (keeps your text)", command=self.build_map)
         m.add_separator()
@@ -202,7 +246,7 @@ class App:
         self.goto_var = tk.StringVar()
         e = tk.Entry(top, textvariable=self.goto_var, width=14)
         e.pack(side="right", padx=2)
-        e.bind("<Return>", lambda ev: self.goto())
+        e.bind("<Key>", self.goto_key)                  # Enter, keypad Enter, whatever the layout
         tk.Label(top, text="Go to #/name:").pack(side="right", padx=(10, 2))
         self.filter_var = tk.StringVar(value="All")
         cb = ttk.Combobox(top, textvariable=self.filter_var, values=FILTERS, width=11, state="readonly")
@@ -280,6 +324,7 @@ class App:
         cv.bind("<ButtonPress-1>", self.on_press)
         cv.bind("<B1-Motion>", self.on_motion)
         cv.bind("<ButtonRelease-1>", self.on_release)
+        cv.bind("<Double-Button-1>", self.on_double)
         cv.bind("<Button-3>", self.on_right)
         cv.bind("<Button-4>", lambda e: cv.yview_scroll(-3, "units"))
         cv.bind("<Button-5>", lambda e: cv.yview_scroll(3, "units"))
@@ -302,8 +347,9 @@ class App:
         self.text.configure(yscrollcommand=tb.set)
         tb.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
-        for tag in ("flag", "acc", "unk"):               # later tags win: unknown is on top
+        for tag in ("dbl", "flag", "acc", "unk", "find"):   # later tags win: the search match is on top
             self.text.tag_configure(tag)
+        self.text.tag_raise("sel")
         t = self.text
         t.bind("<<Modified>>", self.on_modified)
         t.bind("<KeyRelease>", lambda e: self.update_follow())
@@ -312,13 +358,24 @@ class App:
         for seq, fn in (("<Control-Return>", self.save_next), ("<Control-Shift-Return>", lambda: self.go(-1)),
                         ("<Alt-Right>", lambda: self.go(+1)), ("<Alt-Left>", lambda: self.go(-1)),
                         ("<F8>", lambda: self.jump_suspect(True)), ("<Shift-F8>", lambda: self.jump_suspect(False)),
-                        ("<Control-h>", self.find_replace), ("<Control-plus>", lambda: self.change_size(+1)),
+                        ("<F3>", lambda: self.find_step(True, True)), ("<Shift-F3>", lambda: self.find_step(False, True)),
+                        ("<Control-plus>", lambda: self.change_size(+1)),
                         ("<Control-equal>", lambda: self.change_size(+1)), ("<Control-minus>", lambda: self.change_size(-1)),
                         ("<Control-0>", lambda: self.set_size(13))):
             t.bind(seq, lambda e, f=fn: (f(), "break")[1])
             root.bind(seq, lambda e, f=fn: (f(), "break")[1])
+        t.bind("<Control-Key>", self.on_ctrl_key_text)   # copy / paste / select all / undo / save / find
+        root.bind("<Control-Key>", self.on_ctrl_key_root)
         root.bind("<FocusIn>", self.on_focus)
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def build_case_menu(self, parent):
+        m = tk.Menu(parent, tearoff=0)
+        m.add_command(label="ALL CAPS", command=lambda: self.change_case("upper"))
+        m.add_command(label="Sentence case", command=lambda: self.change_case("sentence"))
+        m.add_command(label="Title Caps (English small words)", command=lambda: self.change_case("title_en"))
+        m.add_command(label="Title Caps (Spanish small words)", command=lambda: self.change_case("title_es"))
+        return m
 
     def build_insert_bar(self):
         for w in self.insert_bar.winfo_children():
@@ -329,14 +386,35 @@ class App:
             tk.Button(self.insert_bar, text=ch, width=2, padx=0, pady=0,
                       command=lambda ch=ch: self.insert_char(ch)).pack(side="left", padx=1)
         tk.Button(self.insert_bar, text="⇧", width=2, padx=0, pady=0, command=self.toggle_upper).pack(side="left", padx=(6, 0))
+        tk.Button(self.insert_bar, text="More…", padx=4, pady=0, command=self.special_chars).pack(side="left", padx=(6, 0))
 
     def toggle_upper(self):
         self.upper = not self.upper
         self.build_insert_bar()
 
     def insert_char(self, ch):
-        self.text.insert("insert", ch)
-        self.text.focus_set()
+        t = self.text
+        t.edit_separator()
+        if t.tag_ranges("sel"):
+            t.delete("sel.first", "sel.last")           # selecting a typed "o" and clicking º replaces it
+        t.insert("insert", ch)
+        t.edit_separator()
+        t.focus_force()
+
+    # ----------------------------------------------------------------- errors
+    def on_tk_error(self, exc, val, tb):
+        import traceback
+        msg = "".join(traceback.format_exception(exc, val, tb))
+        try:
+            with (c.config_dir() / "errors.log").open("a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + msg + "\n")
+        except OSError:
+            pass
+        sys.stderr.write(msg)
+        try:
+            self.note(f"Something went wrong ({str(val)[:80]}). Details: ~/.config/{c.APP_ID}/errors.log", 12000)
+        except Exception:
+            pass
 
     # ----------------------------------------------------------------- theme
     def apply_theme(self):
@@ -344,9 +422,12 @@ class App:
         t = self.text
         t.configure(bg=bg, fg=fg, insertbackground=fg, selectbackground=blend(bg, fg, 0.35), selectforeground=fg,
                     inactiveselectbackground=blend(bg, fg, 0.3))
+        t.tag_configure("dbl", background=blend(bg, "#3d9bff", 0.5))
         t.tag_configure("flag", background=blend(bg, "#ffd400", 0.8))
         t.tag_configure("acc", background=blend(bg, "#ff9d00", 0.55), underline=True)
         t.tag_configure("unk", background=blend(bg, "#ff3b3b", 0.5), underline=True)
+        t.tag_configure("find", background=blend(bg, "#2ecc71", 0.6))
+        t.tag_raise("sel")
         self.font.configure(family=self.font_families.get(self.settings["font"]) or "TkDefaultFont",
                             size=int(self.settings["size"]))
 
@@ -449,6 +530,19 @@ class App:
         self.text.focus_set()
         self.update_follow()
 
+    def reload_text_from_disk(self):
+        """Show the file's text again (after a change made on disk), keeping the cursor where it was."""
+        self.loading = True
+        pos = self.text.index("insert")
+        self.saved_content = self.clean_path().read_text(encoding="utf-8")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", self.saved_content.rstrip("\n"))
+        self.text.mark_set("insert", pos)
+        self.text.edit_modified(False)
+        self.loading = False
+        self.align_dirty = True
+        self.analyze()
+
     def save_text(self):
         content = self.text.get("1.0", "end-1c").rstrip() + "\n"
         if content != self.saved_content:
@@ -456,6 +550,9 @@ class App:
             self.saved_content = content
             return True
         return False
+
+    def manual_save(self):
+        self.note("Saved." if self.save_text() else "Nothing new to save.", 2500)
 
     def set_reviewed(self, name, value):
         (self.reviewed.add if value else self.reviewed.discard)(name)
@@ -481,12 +578,22 @@ class App:
     def save_next(self):
         self.go(+1, mark=True)
 
+    def goto_key(self, e):
+        enter = e.keysym in ENTER_KEYSYMS or (sys.platform.startswith("linux") and e.keycode in ENTER_KEYCODES)
+        if enter:
+            self.goto()
+            return "break"
+        return None
+
     def goto(self):
         q = self.goto_var.get().strip()
         if not q:
             return
         if q.isdigit() and 1 <= int(q) <= len(self.items):
             target = int(q) - 1
+        elif q.isdigit():
+            self.note(f"There are only {len(self.items)} clippings.")
+            return
         else:
             n = len(self.items)
             target = next(((self.index + k) % n for k in range(1, n + 1) if q.lower() in self.items[(self.index + k) % n].name.lower()), None)
@@ -515,6 +622,90 @@ class App:
             self.dic.reload_custom()
             self.analyze()
 
+    # ------------------------------------------------------------- shortcuts
+    def key_letter(self, e):
+        ks = e.keysym or ""
+        if len(ks) == 1 and ks.isascii() and ks.isalpha():
+            return ks.lower()
+        if sys.platform.startswith("linux"):
+            return LETTER_KEYCODES.get(e.keycode)       # non-Latin layouts
+        return None
+
+    def on_ctrl_key_text(self, e):
+        if e.state & 0x8:                               # Alt held
+            return None
+        k = self.key_letter(e)
+        if k is None:
+            return None
+        shift = bool(e.state & 0x1)
+        if k == "c":
+            self.do_copy()
+        elif k == "x":
+            self.do_copy(cut=True)
+        elif k == "v":
+            self.do_paste()
+        elif k == "a":
+            self.text.tag_add("sel", "1.0", "end-1c")
+        elif k == "z":
+            self.do_undo(redo=shift)
+        elif k == "y":
+            self.do_undo(redo=True)
+        elif k == "s":
+            self.manual_save()
+        elif k in ("f", "h"):
+            self.find_replace()
+        else:
+            return None
+        return "break"
+
+    def on_ctrl_key_root(self, e):
+        try:
+            cls = e.widget.winfo_class()
+        except (tk.TclError, AttributeError):
+            return None
+        if cls in ("Text", "Entry", "TEntry", "TCombobox") or e.state & 0x8:
+            return None
+        k = self.key_letter(e)
+        if k == "s":
+            self.manual_save()
+        elif k in ("f", "h"):
+            self.find_replace()
+        else:
+            return None
+        return "break"
+
+    def do_copy(self, cut=False):
+        t = self.text
+        try:
+            s = t.get("sel.first", "sel.last")
+        except tk.TclError:
+            return
+        t.clipboard_clear()
+        t.clipboard_append(s)
+        if cut:
+            t.edit_separator()
+            t.delete("sel.first", "sel.last")
+            t.edit_separator()
+
+    def do_paste(self):
+        t = self.text
+        try:
+            data = t.clipboard_get()
+        except tk.TclError:
+            return
+        t.edit_separator()
+        if t.tag_ranges("sel"):
+            t.delete("sel.first", "sel.last")           # paste replaces the selection
+        t.insert("insert", data)
+        t.see("insert")
+        t.edit_separator()
+
+    def do_undo(self, redo=False):
+        try:
+            (self.text.edit_redo if redo else self.text.edit_undo)()
+        except tk.TclError:
+            self.note("Nothing to redo." if redo else "Nothing to undo.", 2500)
+
     # ----------------------------------------------------- spell-check / flags
     def on_modified(self, e=None):
         if self.text.edit_modified():
@@ -532,21 +723,17 @@ class App:
         self.after_analyze = None
         t = self.text
         content = t.get("1.0", "end-1c")
-        for tag in ("flag", "acc", "unk"):
+        for tag in ("dbl", "flag", "acc", "unk"):
             t.tag_remove(tag, "1.0", "end")
-        starts, pos = [], 0
-        for ln in content.split("\n"):
-            starts.append(pos)
-            pos += len(ln) + 1
-
-        def idx(off):
-            i = bisect_right(starts, off) - 1
-            return f"{i + 1}.{off - starts[i]}"
+        idx = make_idx(content)
 
         flag = []
         for pattern, _ in c.SYMBOL_FLAGS:
             for m in re.finditer(pattern, content):
                 flag += [idx(m.start()), idx(m.end())]
+        dbl = []
+        for m in re.finditer(r" {2,}|\t", content):
+            dbl += [idx(m.start()), idx(m.end())]
         acc, unk = [], []
         if self.dic.loaded:
             self.dic.prepare({m.group() for m in c.WORD_RE.finditer(content) if not c.should_skip_word(m.group())})
@@ -559,17 +746,20 @@ class App:
                     acc += [idx(m.start()), idx(m.end())]
                 elif s == 2:
                     unk += [idx(m.start()), idx(m.end())]
+        if dbl:
+            t.tag_add("dbl", *dbl)
         if flag:
             t.tag_add("flag", *flag)
         if acc:
             t.tag_add("acc", *acc)
         if unk:
             t.tag_add("unk", *unk)
-        self.suspects = (len(flag) // 2, len(acc) // 2, len(unk) // 2)
+        self.suspects = (len(flag) // 2, len(acc) // 2, len(unk) // 2, len(dbl) // 2)
+        self.refresh_find_hl()
 
     def jump_suspect(self, forward=True):
         t = self.text
-        tags = ("flag", "acc", "unk")
+        tags = ("dbl", "flag", "acc", "unk")
         found = None
         if forward:
             cur = t.index("insert +1c")
@@ -623,9 +813,12 @@ class App:
             m.add_command(label=f"Add “{w}” to my dictionary", command=lambda: self.add_word(w))
             m.add_command(label=f"Ignore “{w}” this session", command=lambda: self.ignore_word(w))
             m.add_separator()
-        m.add_command(label="Cut", command=lambda: t.event_generate("<<Cut>>"))
-        m.add_command(label="Copy", command=lambda: t.event_generate("<<Copy>>"))
-        m.add_command(label="Paste", command=lambda: t.event_generate("<<Paste>>"))
+        if t.tag_ranges("sel"):
+            m.add_cascade(label="Change case", menu=self.build_case_menu(m))
+            m.add_separator()
+        m.add_command(label="Cut", command=lambda: self.do_copy(cut=True))
+        m.add_command(label="Copy", command=self.do_copy)
+        m.add_command(label="Paste", command=self.do_paste)
         m.tk_popup(event.x_root, event.y_root)
 
     def replace_range(self, a, b, new):
@@ -644,48 +837,162 @@ class App:
         self.dic.cache.clear()
         self.analyze()
 
+    # ------------------------------------------------------------ change case
+    def change_case(self, mode):
+        t = self.text
+        try:
+            a, b = t.index("sel.first"), t.index("sel.last")
+        except tk.TclError:
+            return                                       # nothing selected: do nothing
+        s = t.get(a, b)
+        if mode == "upper":
+            new = tt.upper_case(s)
+        else:
+            proper = tt.load_proper()
+            if mode == "sentence":
+                new = tt.sentence_case(s, proper)
+            else:
+                new = tt.title_case(s, "en" if mode == "title_en" else "es", proper)
+        if new == s:
+            self.note("Already in that case.", 2500)
+            return
+        t.edit_separator()
+        t.delete(a, b)
+        t.insert(a, new)
+        t.edit_separator()
+        end = f"{a}+{len(new)}c"
+        t.tag_add("sel", a, end)
+        t.mark_set("insert", end)
+
     # --------------------------------------------------------- find / replace
-    def find_replace(self):
-        win = tk.Toplevel(self.root)
-        win.title("Find / Replace")
-        win.transient(self.root)
+    def find_pattern(self):
+        f = self.fr["find"].get()
+        if not f:
+            return None
+        p = re.escape(f)
+        if self.fr["word"].get():
+            p = (r"(?<![^\W\d_])" if f[0].isalpha() else "") + p + (r"(?![^\W\d_])" if f[-1].isalpha() else "")
+        return re.compile(p, 0 if self.fr["case"].get() else re.IGNORECASE)
+
+    def prefill_find(self):
         try:
             sel = self.text.get("sel.first", "sel.last")
         except tk.TclError:
-            sel = ""
-        f_var, r_var = tk.StringVar(value=sel), tk.StringVar()
-        word, case, remember = tk.BooleanVar(value=True), tk.BooleanVar(value=True), tk.BooleanVar(value=False)
-        scope = tk.StringVar(value="this")
+            return
+        if sel and "\n" not in sel and len(sel) <= 80:
+            self.fr["find"].set(sel)
+
+    def refresh_find_hl(self):
+        w = self.find_win
+        if w is None or not w.winfo_exists():
+            return
+        t = self.text
+        t.tag_remove("find", "1.0", "end")
+        pat = self.find_pattern()
+        if not pat:
+            return
+        content = t.get("1.0", "end-1c")
+        idx = make_idx(content)
+        spans = []
+        for n, m in enumerate(pat.finditer(content)):
+            if n >= 3000 or m.end() == m.start():
+                break
+            spans += [idx(m.start()), idx(m.end())]
+        if spans:
+            t.tag_add("find", *spans)
+
+    def find_step(self, forward=True, focus=False):
+        pat = self.find_pattern()
+        if not pat:
+            self.find_replace()
+            return
+        t = self.text
+        content = t.get("1.0", "end-1c")
+        try:
+            sel_a, sel_b = len(t.get("1.0", "sel.first")), len(t.get("1.0", "sel.last"))
+        except tk.TclError:
+            sel_a = sel_b = len(t.get("1.0", "insert"))
+        ms = [m for m in pat.finditer(content) if m.end() > m.start()]
+        if not ms:
+            self.note("No matches in this clipping.", 3000)
+            return
+        wrapped = False
+        if forward:
+            m = next((m for m in ms if m.start() >= sel_b), None)
+            if m is None:
+                m, wrapped = ms[0], True
+        else:
+            m = next((m for m in reversed(ms) if m.end() <= sel_a), None)
+            if m is None:
+                m, wrapped = ms[-1], True
+        a, b = f"1.0+{m.start()}c", f"1.0+{m.end()}c"
+        t.tag_remove("sel", "1.0", "end")
+        t.tag_add("sel", a, b)
+        t.mark_set("insert", a)
+        t.see(a)
+        if focus:
+            t.focus_set()
+        self.update_follow()
+        k = ms.index(m) + 1
+        self.note(f"Match {k} of {len(ms)}" + (" (went around)" if wrapped else ""), 3000)
+
+    def replace_one(self):
+        pat = self.find_pattern()
+        if not pat:
+            return
+        t = self.text
+        try:
+            a, b = t.index("sel.first"), t.index("sel.last")
+            cur = t.get(a, b)
+        except tk.TclError:
+            cur = None
+        if cur is not None and pat.fullmatch(cur):
+            new = self.fr["repl"].get()
+            t.edit_separator()
+            t.delete(a, b)
+            t.insert(a, new)
+            t.edit_separator()
+            t.tag_remove("sel", "1.0", "end")
+            t.mark_set("insert", f"{a}+{len(new)}c")
+        self.find_step(True)
+
+    def find_replace(self):
+        w = self.find_win
+        if w is not None and w.winfo_exists():
+            self.prefill_find()
+            w.deiconify()
+            w.lift()
+            self.find_entry.focus_set()
+            self.find_entry.select_range(0, "end")
+            self.refresh_find_hl()
+            return
+        win = self.find_win = tk.Toplevel(self.root)
+        win.title("Find / Replace")
+        win.transient(self.root)
+        self.prefill_find()
+        v = self.fr
+        remember = tk.BooleanVar(value=False)
         g = tk.Frame(win, padx=10, pady=8)
         g.pack()
         tk.Label(g, text="Find").grid(row=0, column=0, sticky="e")
-        fe = tk.Entry(g, textvariable=f_var, width=34)
+        fe = self.find_entry = tk.Entry(g, textvariable=v["find"], width=34)
         fe.grid(row=0, column=1, columnspan=2, pady=2)
         tk.Label(g, text="Replace with").grid(row=1, column=0, sticky="e")
-        tk.Entry(g, textvariable=r_var, width=34).grid(row=1, column=1, columnspan=2, pady=2)
-        tk.Checkbutton(g, text="Whole word", variable=word).grid(row=2, column=1, sticky="w")
-        tk.Checkbutton(g, text="Match case", variable=case).grid(row=2, column=2, sticky="w")
-        tk.Radiobutton(g, text="This clipping", variable=scope, value="this").grid(row=3, column=1, sticky="w")
-        tk.Radiobutton(g, text="All clippings in this folder", variable=scope, value="all").grid(row=3, column=2, sticky="w")
+        tk.Entry(g, textvariable=v["repl"], width=34).grid(row=1, column=1, columnspan=2, pady=2)
+        tk.Checkbutton(g, text="Whole word", variable=v["word"], command=self.refresh_find_hl).grid(row=2, column=1, sticky="w")
+        tk.Checkbutton(g, text="Match case", variable=v["case"], command=self.refresh_find_hl).grid(row=2, column=2, sticky="w")
+        tk.Radiobutton(g, text="This clipping", variable=v["scope"], value="this").grid(row=3, column=1, sticky="w")
+        tk.Radiobutton(g, text="All clippings in this folder", variable=v["scope"], value="all").grid(row=3, column=2, sticky="w")
         tk.Checkbutton(g, text="Also fix it automatically in future OCR runs", variable=remember).grid(row=4, column=1, columnspan=2, sticky="w")
-        info = tk.Label(g, text="", fg="#555")
+        info = tk.Label(g, text="Find next / previous work on this clipping (F3 / Shift+F3).", fg="#555")
         info.grid(row=5, column=0, columnspan=3, pady=4)
-
-        def pattern():
-            f = f_var.get()
-            if not f:
-                return None
-            p = re.escape(f)
-            if word.get():
-                p = (r"(?<![^\W\d_])" if f[0].isalpha() else "") + p + (r"(?![^\W\d_])" if f[-1].isalpha() else "")
-            return re.compile(p, 0 if case.get() else re.IGNORECASE)
 
         def targets():
             self.save_text()
-            return [self.clean_path()] if scope.get() == "this" else [self.clean_path(i) for i in range(len(self.items))]
+            return [self.clean_path()] if v["scope"].get() == "this" else [self.clean_path(i) for i in range(len(self.items))]
 
         def preview():
-            pat = pattern()
+            pat = self.find_pattern()
             if not pat:
                 return
             total = files = 0
@@ -696,21 +1003,22 @@ class App:
             info.config(text=f"{total} match(es) in {files} clipping(s)")
 
         def do():
-            pat = pattern()
+            pat = self.find_pattern()
             if not pat:
                 return
+            repl = v["repl"].get()
             paths = targets()
-            hits = [(p, pat.subn(lambda m: r_var.get(), p.read_text(encoding="utf-8"))) for p in paths]
+            hits = [(p, pat.subn(lambda m: repl, p.read_text(encoding="utf-8"))) for p in paths]
             hits = [(p, t, n) for p, (t, n) in hits if n]
             total = sum(n for _, _, n in hits)
             if not total:
                 info.config(text="Nothing found.")
                 return
-            if scope.get() == "all" and not messagebox.askyesno(
+            if v["scope"].get() == "all" and not messagebox.askyesno(
                     "Replace in all clippings", f"Replace {total} match(es) in {len(hits)} clipping(s)?\n"
                     "Copies of the old files go to clean/.undo/.", parent=win):
                 return
-            if scope.get() == "all":
+            if v["scope"].get() == "all":
                 undo = self.clean_dir / ".undo" / time.strftime("%Y%m%d-%H%M%S")
                 undo.mkdir(parents=True, exist_ok=True)
                 for p, _, _ in hits:
@@ -718,26 +1026,163 @@ class App:
             for p, text, _ in hits:
                 p.write_text(text, encoding="utf-8")
             if remember.get():
-                c.add_fix(f_var.get(), r_var.get())
-            self.loading = True
-            self.saved_content = self.clean_path().read_text(encoding="utf-8")
-            pos = self.text.index("insert")
-            self.text.delete("1.0", "end")
-            self.text.insert("1.0", self.saved_content.rstrip("\n"))
-            self.text.mark_set("insert", pos)
-            self.text.edit_modified(False)
-            self.loading = False
-            self.align_dirty = True
-            self.analyze()
+                c.add_fix(v["find"].get(), repl)
+            self.reload_text_from_disk()
             info.config(text=f"Replaced {total} in {len(hits)} clipping(s).")
             self.note(f"Replaced {total} match(es) in {len(hits)} clipping(s).")
 
+        def close(ev=None):
+            self.find_win = None
+            self.text.tag_remove("find", "1.0", "end")
+            win.destroy()
+
         b = tk.Frame(g)
         b.grid(row=6, column=0, columnspan=3, pady=(6, 0))
-        tk.Button(b, text="Count", command=preview).pack(side="left", padx=4)
-        tk.Button(b, text="Replace all", command=do).pack(side="left", padx=4)
-        tk.Button(b, text="Close", command=win.destroy).pack(side="left", padx=4)
+        tk.Button(b, text="Find next", command=lambda: self.find_step(True)).pack(side="left", padx=3)
+        tk.Button(b, text="Find previous", command=lambda: self.find_step(False)).pack(side="left", padx=3)
+        tk.Button(b, text="Replace", command=self.replace_one).pack(side="left", padx=3)
+        tk.Button(b, text="Replace all", command=do).pack(side="left", padx=3)
+        tk.Button(b, text="Count", command=preview).pack(side="left", padx=3)
+        tk.Button(b, text="Close", command=close).pack(side="left", padx=3)
+        for seq, fn in (("<Return>", lambda: self.find_step(True)), ("<KP_Enter>", lambda: self.find_step(True)),
+                        ("<F3>", lambda: self.find_step(True)), ("<Shift-F3>", lambda: self.find_step(False))):
+            win.bind(seq, lambda e, f=fn: (f(), "break")[1])
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
         fe.focus_set()
+        fe.select_range(0, "end")
+        self.refresh_find_hl()
+
+    # --------------------------------------------------------- clean spacing
+    def clean_spacing(self):
+        w = self.spacing_win
+        if w is not None and w.winfo_exists():
+            w.lift()
+            return
+        self.save_text()
+        win = self.spacing_win = tk.Toplevel(self.root)
+        win.title("Clean spacing")
+        win.transient(self.root)
+        opts = {"multi": tk.BooleanVar(value=True), "edges": tk.BooleanVar(value=True),
+                "tabs": tk.BooleanVar(value=True), "punct": tk.BooleanVar(value=True)}
+        scope = tk.StringVar(value="this")
+        g = tk.Frame(win, padx=12, pady=10)
+        g.pack()
+        tk.Label(g, anchor="w", justify="left", text="Fix these (the blue highlights in the text show where):").grid(row=0, column=0, columnspan=2, sticky="w")
+        labels = [("multi", "Two or more spaces in a row  →  one space"),
+                  ("edges", "Spaces at the start or end of a line"),
+                  ("tabs", "Tabs  →  one space"),
+                  ("punct", "Space before  , ; : . ) »")]
+        for r, (k, label) in enumerate(labels, start=1):
+            tk.Checkbutton(g, text=label, variable=opts[k], command=lambda: count()).grid(row=r, column=0, columnspan=2, sticky="w")
+        tk.Radiobutton(g, text="This clipping", variable=scope, value="this", command=lambda: count()).grid(row=5, column=0, sticky="w", pady=(8, 0))
+        tk.Radiobutton(g, text="All clippings in this folder", variable=scope, value="all", command=lambda: count()).grid(row=5, column=1, sticky="w", pady=(8, 0))
+        info = tk.Label(g, text="", anchor="w", justify="left", fg="#333")
+        info.grid(row=6, column=0, columnspan=2, sticky="w", pady=6)
+
+        def kw():
+            return {k: var.get() for k, var in opts.items()}
+
+        def sources():
+            if scope.get() == "this":
+                return [(None, self.text.get("1.0", "end-1c"))]
+            self.save_text()
+            return [(self.clean_path(i), self.clean_path(i).read_text(encoding="utf-8")) for i in range(len(self.items))]
+
+        def count():
+            total, files, per = 0, 0, {}
+            for _, txt in sources():
+                _, cnt = tt.clean_spacing(txt, **kw())
+                n = sum(cnt.values())
+                total += n
+                files += 1 if n else 0
+                for k, x in cnt.items():
+                    per[k] = per.get(k, 0) + x
+            parts = [f"{x} {tt.SPACING_LABELS[k]}" for k, x in per.items() if x]
+            info.config(text=f"{total} fix(es) in {files} clipping(s)" + (": " + ", ".join(parts) if parts else ""))
+
+        def apply():
+            k = kw()
+            if scope.get() == "this":
+                t = self.text
+                txt = t.get("1.0", "end-1c")
+                new, _ = tt.clean_spacing(txt, **k)
+                if new == txt:
+                    info.config(text="Nothing to fix.")
+                    return
+                off = len(t.get("1.0", "insert"))
+                pref, _ = tt.clean_spacing(txt[:off], **k)
+                t.edit_separator()
+                t.delete("1.0", "end")
+                t.insert("1.0", new)
+                t.edit_separator()
+                t.mark_set("insert", f"1.0+{len(pref)}c")
+                t.see("insert")
+                self.note("Spacing cleaned (Ctrl+Z undoes it).")
+            else:
+                changes = []
+                for p, txt in sources():
+                    new, _ = tt.clean_spacing(txt, **k)
+                    if new != txt:
+                        changes.append((p, new))
+                if not changes:
+                    info.config(text="Nothing to fix.")
+                    return
+                if not messagebox.askyesno("Clean spacing", f"Clean spacing in {len(changes)} clipping(s)?\n"
+                                           "Copies of the old files go to clean/.undo/.", parent=win):
+                    return
+                undo = self.clean_dir / ".undo" / time.strftime("%Y%m%d-%H%M%S")
+                undo.mkdir(parents=True, exist_ok=True)
+                for p, new in changes:
+                    shutil.copy2(p, undo / p.name)
+                    p.write_text(new, encoding="utf-8")
+                self.reload_text_from_disk()
+                self.note(f"Spacing cleaned in {len(changes)} clipping(s).")
+            count()
+
+        def close(ev=None):
+            self.spacing_win = None
+            win.destroy()
+
+        b = tk.Frame(g)
+        b.grid(row=7, column=0, columnspan=2, pady=(4, 0))
+        tk.Button(b, text="Clean", font=("TkDefaultFont", 10, "bold"), command=apply).pack(side="left", padx=4)
+        tk.Button(b, text="Close", command=close).pack(side="left", padx=4)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+        count()
+
+    # ------------------------------------------------------ special characters
+    def special_chars(self):
+        w = self.chars_win
+        if w is not None and w.winfo_exists():
+            w.lift()
+            return
+        win = self.chars_win = tk.Toplevel(self.root)
+        win.title("Special characters")
+        win.transient(self.root)
+        win.geometry(f"+{self.root.winfo_rootx() + 80}+{self.root.winfo_rooty() + 120}")
+        big = tkfont.Font(family=self.font_families.get("Serif") or "TkDefaultFont", size=15)
+        tk.Label(win, anchor="w", justify="left", font=("TkDefaultFont", 9),
+                 text="Click to insert at the cursor (a selected character is replaced).").pack(fill="x", padx=10, pady=(8, 2))
+        name = tk.Label(win, anchor="w", font=("TkDefaultFont", 9), fg="#444", text=" ")
+
+        def hover(ch):
+            try:
+                nm = unicodedata.name(ch)
+            except ValueError:
+                nm = ""
+            name.config(text=f"{ch}   U+{ord(ch):04X}   {nm.lower()}")
+
+        for title, chars in SPECIAL_SETS:
+            fr = tk.LabelFrame(win, text=title, padx=6, pady=4)
+            fr.pack(fill="x", padx=10, pady=4)
+            for i, ch in enumerate(chars.split()):
+                btn = tk.Button(fr, text=ch, width=3, font=big, command=lambda ch=ch: self.insert_char(ch))
+                btn.grid(row=i // 8, column=i % 8, padx=1, pady=1)
+                btn.bind("<Enter>", lambda e, ch=ch: hover(ch))
+        name.pack(fill="x", padx=10, pady=2)
+        tk.Button(win, text="Close", command=win.destroy).pack(pady=(2, 8))
         win.bind("<Escape>", lambda e: win.destroy())
 
     # ------------------------------------------------------------------ image
@@ -802,6 +1247,17 @@ class App:
         W, H = self.pil_adj.width * self.zoom, self.pil_adj.height * self.zoom
         cv.xview_moveto(max(0, (cx * self.zoom - cv.winfo_width() / 2) / W))
         cv.yview_moveto(max(0, (cy * self.zoom - cv.winfo_height() / 2) / H))
+
+    def open_image(self):
+        """Open the original image file in the system's default image viewer."""
+        p = self.items[self.index]
+        self.open_path(p)
+        self.note(f"Opened {p.name} in your image viewer.", 4000)
+
+    def on_double(self, e):
+        if self.split_mode:
+            return
+        self.open_image()
 
     # ----------------------------------------------------------- image follows
     def toggle_follow(self):
@@ -1211,16 +1667,7 @@ class App:
                 for a, b, jn in sorted(items, reverse=True):
                     text = text[:a] + jn + text[b:]
                 p.write_text(text, encoding="utf-8")
-            self.loading = True
-            pos = self.text.index("insert")
-            self.saved_content = self.clean_path().read_text(encoding="utf-8")
-            self.text.delete("1.0", "end")
-            self.text.insert("1.0", self.saved_content.rstrip("\n"))
-            self.text.mark_set("insert", pos)
-            self.text.edit_modified(False)
-            self.loading = False
-            self.align_dirty = True
-            self.analyze()
+            self.reload_text_from_disk()
             self.note(f"Joined {len(chosen)} split word(s).")
             fill()
 
