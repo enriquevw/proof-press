@@ -37,13 +37,23 @@ jobs:
             gh release download --repo UB-Mannheim/tesseract --pattern "tesseract-ocr-w64-setup-*.exe" --dir dl
             $setup = (Get-ChildItem dl\*.exe | Select-Object -First 1).FullName
             Write-Host "Installing $setup"
-            Start-Process -FilePath $setup -ArgumentList "/S", "/D=C:\Tesseract-OCR" -Wait
+            Start-Process -FilePath $setup -ArgumentList "/S" -Wait
           } catch {
             Write-Host "Release download failed ($_); using Chocolatey instead"
             choco install tesseract -y --no-progress
             Copy-Item -Recurse "C:\Program Files\Tesseract-OCR" "C:\Tesseract-OCR"
           }
-          if (-not (Test-Path C:\Tesseract-OCR\tesseract.exe)) { throw "tesseract.exe not found after install" }
+          if (-not (Test-Path C:\Tesseract-OCR\tesseract.exe)) {
+            $found = @("C:\Program Files\Tesseract-OCR", "C:\Program Files (x86)\Tesseract-OCR",
+                       "$env:LOCALAPPDATA\Programs\Tesseract-OCR") | Where-Object { Test-Path "$_\tesseract.exe" } | Select-Object -First 1
+            if (-not $found) {
+              $exe = Get-ChildItem -Path C:\ -Filter tesseract.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($exe) { $found = $exe.DirectoryName }
+            }
+            if (-not $found) { throw "tesseract.exe not found after install" }
+            Write-Host "Tesseract installed in $found"
+            Copy-Item -Recurse $found "C:\Tesseract-OCR"
+          }
           # Keep only the languages we use (the standard models, as on Linux)
           $td = "C:\Tesseract-OCR\tessdata"
           Get-ChildItem $td -Filter *.traineddata | Where-Object { $_.Name -notin @("eng.traineddata", "osd.traineddata") } | Remove-Item
