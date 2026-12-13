@@ -2370,19 +2370,23 @@ def selftest(report_path: str) -> int:
     r["tesseract_langs"] = sorted(c.tesseract_langs())
     need_ocr = "--need-ocr" in sys.argv
     if r["tesseract"]:
-        try:
-            folder = tmp / "clips"
-            folder.mkdir()
-            src = next(p for p in c.list_images(SAMPLES_DIR) if "ORDERED-TO-ROW" in p.name)
-            shutil.copy2(src, folder / src.name)
-            shutil.copy2(src, folder / ("copy-" + src.name))           # two images: exercises the worker processes
-            tasks = ocr.plan_tasks(folder, "eng", columns=False, log=lambda m: None)
-            res = ocr.run_batch(folder, tasks, "eng", jobs=2, log=lambda m: None)
-            text = (folder / "clean" / (src.stem + ".txt")).read_text(encoding="utf-8")
-            r["ocr"] = {"done": len(res["done"]), "errors": res["errors"], "text": text[:80]}
-            ok &= len(res["done"]) == 2 and "lifeboat" in text
-        except Exception as e:
-            r["ocr"], ok = f"FAILED: {e}", False
+        src = next(p for p in c.list_images(SAMPLES_DIR) if "ORDERED-TO-ROW" in p.name)
+        for jobs in (1, 2):                                  # 2 = with worker processes
+            key = f"ocr_jobs{jobs}"
+            try:
+                folder = tmp / f"clips{jobs}"
+                folder.mkdir()
+                shutil.copy2(src, folder / "a.jpg")
+                shutil.copy2(src, folder / "b.jpg")
+                tasks = ocr.plan_tasks(folder, "eng", columns=False, log=lambda m: None)
+                res = ocr.run_batch(folder, tasks, "eng", jobs=jobs, log=lambda m: None)
+                clean = folder / "clean" / "a.txt"
+                text = clean.read_text(encoding="utf-8") if clean.exists() else ""
+                r[key] = {"done": res["done"], "errors": res["errors"], "text": text[:80]}
+                ok &= len(res["done"]) == 2 and "lifeboat" in text
+            except Exception as e:
+                import traceback
+                r[key], ok = "FAILED: " + traceback.format_exc()[-600:], False
     elif need_ocr:
         ok = False
     r["ok"] = bool(ok)
