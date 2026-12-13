@@ -21,6 +21,10 @@ from pathlib import Path
 # Internal id (config folder name). The display name can change without moving anything.
 APP_ID = "clipping-review"
 APP_NAME = "Proof-Press"
+APP_VERSION = "0.6"
+APP_AUTHOR = "Enrique Woolfolk"
+APP_EMAIL = "hola@enriquewoolfolk.com"
+APP_TAGLINE = "Proofread OCR'd newspaper clippings next to the image."
 
 EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
@@ -64,6 +68,21 @@ SEED_NAMES = """# Names for the index (export_clippings.py). One per line:
 Rodríguez | Rodrigues
 Hermosillo
 """
+
+
+def open_in_system(target) -> bool:
+    """Open a file, folder or mailto: link with the system's default app. False if that failed."""
+    target = str(target)
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", target])
+        elif sys.platform.startswith("win"):
+            os.startfile(target)                 # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", target])
+        return True
+    except (OSError, AttributeError):
+        return False
 
 
 def ensure_config_files() -> Path:

@@ -1,5 +1,17 @@
 PROOF-PRESS CHANGELOG
 
+0.6  (2026-12-13)
+  New
+  - Menu bar with File and Help menus (the toolbar is unchanged).
+  - File > Open folder... (Ctrl+O) switches clippings folders without restarting; Recent folders keeps the
+    last 5; Show folder in file manager. Proof-Press reopens the last folder when it starts.
+  - The window title shows the folder name.
+  - Help > Keyboard shortcuts, What's new, Open settings folder, Open error log, About Proof-Press.
+  - Ctrl+Q quits (asking first about unsaved edits to a reviewed clipping).
+  Under the hood
+  - One version number for the whole app (cliplib.APP_VERSION).
+  - Opening files and folders works the Mac and Windows way too, ready for the ports.
+
 0.5  (2026-12-13)
   New
   - Keep or discard edits to reviewed clippings. The status bar shows "edited" as soon as the text differs

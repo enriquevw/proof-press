@@ -27,6 +27,7 @@ KEYS
   Go to #/name box: type a number or part of a file name, then Enter (or the Go button).
   Right-click a word: suggestions, add to dictionary.  Select text, right-click: Change case.
   Click the image: the cursor jumps to that word. "Image follows text" highlights the line you're on.
+  Ctrl+O      open another folder            Ctrl+Q  quit      Help > Keyboard shortcuts lists them all.
   Re-OCR...: drag the red column lines / blue header line, then Run OCR (old text kept as .bak).
   Red = unknown word, orange = accent problem, yellow = odd symbol, blue = extra space or tab.
 

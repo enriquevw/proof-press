@@ -88,22 +88,45 @@ def make_idx(content: str):
     return idx
 
 
+SHORTCUTS = [
+    ("Moving around", [
+        ("Ctrl+Enter", "Save, mark reviewed, go to the next clipping"),
+        ("Alt+Right / Alt+Left", "Next / previous clipping (nothing marked)"),
+        ("F8 / Shift+F8", "Next / previous suspicious spot"),
+        ("Go to box + Enter", "Jump to a clipping by number or part of its name"),
+    ]),
+    ("Editing", [
+        ("Ctrl+C / X / V", "Copy, cut, paste"),
+        ("Ctrl+A", "Select all"),
+        ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+        ("Ctrl+S", "Save (on a reviewed clipping: keep the changes)"),
+        ("Ctrl+F or Ctrl+H", "Find / replace"),
+        ("F3 / Shift+F3", "Find next / previous"),
+        ("Right-click a word", "Suggestions, add to dictionary, change case"),
+    ]),
+    ("View", [
+        ("Ctrl + / Ctrl -  / Ctrl+0", "Text size bigger / smaller / reset"),
+        ("Ctrl+mouse wheel", "Zoom the image"),
+        ("Click the image", "Put the cursor on that word"),
+        ("Double-click the image", "Open it in your image viewer"),
+    ]),
+    ("Files", [
+        ("Ctrl+O", "Open another clippings folder"),
+        ("Ctrl+Q", "Quit"),
+    ]),
+]
+MAX_RECENT = 5
+
+
 CANCEL = object()                                        # save_text() result when the user cancels
 
 
 class App:
     def __init__(self, folder: str):
-        self.folder = Path(folder).resolve()
         c.ensure_config_files()
         self.settings = c.load_settings()
-        self.clean_dir = self.folder / "clean"
-        self.items = [p for p in c.list_images(self.folder) if (self.clean_dir / f"{p.stem}.txt").exists()]
-        if not self.items:
+        if not self.read_folder(folder):
             sys.exit("No images with a matching clean/<name>.txt here. Run ocr_clean.py first.")
-        self.reviewed = c.read_reviewed(self.folder)
-        self.flagged = c.flagged_names(self.folder)
-        self.index = next((i for i, p in enumerate(self.items) if p.name not in self.reviewed), 0)
-        self.visible = list(range(len(self.items)))
 
         self.dic = c.Dictionary()
         self.dic_ready = False
@@ -136,11 +159,147 @@ class App:
 
         self.build_ui()
         self.apply_theme()
+        self.remember_folder(self.folder)
         self.refresh_visible()
         self.load(self.index)
         self.root.after(300, self.poll_dict)
         self.root.after(150, self.poll_jobs)
         self.root.after(60000, self.autosave)
+
+    # --------------------------------------------------------------- folders
+    @staticmethod
+    def clipping_items(folder: Path):
+        clean = folder / "clean"
+        return [p for p in c.list_images(folder) if (clean / f"{p.stem}.txt").exists()]
+
+    def read_folder(self, folder) -> bool:
+        """Point the window at another clippings folder (data only). False if it has nothing to review."""
+        folder = Path(folder).expanduser().resolve()
+        items = self.clipping_items(folder) if folder.is_dir() else []
+        if not items:
+            return False
+        self.folder = folder
+        self.clean_dir = folder / "clean"
+        self.items = items
+        self.reviewed = c.read_reviewed(folder)
+        self.flagged = c.flagged_names(folder)
+        self.index = next((i for i, p in enumerate(items) if p.name not in self.reviewed), 0)
+        self.visible = list(range(len(items)))
+        return True
+
+    def remember_folder(self, folder: Path):
+        f = str(folder)
+        recent = [r for r in self.settings.get("recent_folders", []) if r != f and Path(r).is_dir()]
+        self.settings["recent_folders"] = [f] + recent[:MAX_RECENT - 1]
+        self.settings["last_folder"] = f
+        c.save_settings(self.settings)
+        self.build_recent_menu()
+
+    def open_folder_dialog(self):
+        picked = filedialog.askdirectory(parent=self.root, title="Open a clippings folder",
+                                         initialdir=str(self.folder.parent), mustexist=True)
+        if picked:
+            self.open_folder(picked)
+
+    def open_folder(self, folder):
+        folder = Path(folder).expanduser()
+        if self.job_running:
+            self.note("Wait for the OCR job to finish before switching folders.", 5000)
+            return
+        if not folder.is_dir():
+            messagebox.showinfo(c.APP_NAME, f"That folder no longer exists:\n{folder}", parent=self.root)
+            self.remember_folder(self.folder)            # drops it from Recent
+            return
+        if not self.clipping_items(folder.resolve()):
+            messagebox.showinfo(c.APP_NAME, "That folder has no OCR text yet (no clean/ folder with matching text files).\n"
+                                "Run  python3 ocr_clean.py  inside it first, or pick another folder.", parent=self.root)
+            return
+        if not self.settle():
+            return
+        for w in (self.spacing_win,):
+            if w is not None and w.winfo_exists():
+                w.destroy()
+        self.exit_split(quiet=True)
+        self.read_folder(folder)
+        self.filter_var.set("All")
+        self.remember_folder(self.folder)
+        self.refresh_visible()
+        self.load(self.index)
+        self.note(f"Opened {self.folder.name}: {len(self.items)} clippings.", 5000)
+
+    def build_recent_menu(self):
+        m = getattr(self, "recent_menu", None)
+        if m is None:
+            return
+        m.delete(0, "end")
+        recent = self.settings.get("recent_folders", [])
+        if not recent:
+            m.add_command(label="(none yet)", state="disabled")
+        for r in recent:
+            m.add_command(label=r, command=lambda r=r: self.open_folder(r))
+
+    # ------------------------------------------------------------------ help
+    def show_about(self):
+        win = tk.Toplevel(self.root)
+        win.title(f"About {c.APP_NAME}")
+        win.transient(self.root)
+        win.resizable(False, False)
+        f = tk.Frame(win, padx=28, pady=20)
+        f.pack()
+        icon = Path(__file__).resolve().parent / "assets" / "proof-press-128.png"
+        if icon.exists():
+            win._img = tk.PhotoImage(file=str(icon))
+            tk.Label(f, image=win._img).pack(pady=(0, 8))
+        tk.Label(f, text=f"{c.APP_NAME} v{c.APP_VERSION}", font=("TkDefaultFont", 15, "bold")).pack()
+        tk.Label(f, text=c.APP_TAGLINE).pack(pady=(4, 10))
+        tk.Label(f, text=f"© {c.APP_AUTHOR}").pack()
+        link = tk.Label(f, text=c.APP_EMAIL, fg="#1a5fb4", cursor="hand2", font=("TkDefaultFont", 10, "underline"))
+        link.pack()
+        link.bind("<Button-1>", lambda e: c.open_in_system(f"mailto:{c.APP_EMAIL}?subject={c.APP_NAME}%20v{c.APP_VERSION}"))
+        b = tk.Frame(f, pady=14)
+        b.pack()
+        tk.Button(b, text="What's new", command=self.show_changelog).pack(side="left", padx=4)
+        tk.Button(b, text="Close", command=win.destroy).pack(side="left", padx=4)
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    def text_window(self, title, content, size="640x520"):
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.transient(self.root)
+        win.geometry(size)
+        t = tk.Text(win, wrap="word", padx=12, pady=10, font=("TkFixedFont", 10))
+        sb = tk.Scrollbar(win, command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        t.pack(fill="both", expand=True)
+        t.insert("1.0", content)
+        t.configure(state="disabled")
+        win.bind("<Escape>", lambda e: win.destroy())
+        return win
+
+    def show_changelog(self):
+        p = Path(__file__).resolve().parent / "CHANGELOG.txt"
+        try:
+            content = p.read_text(encoding="utf-8")
+        except OSError:
+            content = "CHANGELOG.txt was not found next to the program."
+        self.text_window(f"{c.APP_NAME}: what's new", content)
+
+    def show_shortcuts(self):
+        lines = []
+        for section, rows in SHORTCUTS:
+            lines.append(section.upper())
+            lines += [f"  {k:<28}{v}" for k, v in rows]
+            lines.append("")
+        lines.append("Highlights: red = unknown word, orange = accent problem, yellow = odd symbol, blue = extra space.")
+        self.text_window(f"{c.APP_NAME}: keyboard shortcuts", "\n".join(lines), "720x560")
+
+    def open_error_log(self):
+        p = c.config_dir() / "errors.log"
+        if not p.exists():
+            self.note("No errors have been logged. Good news!", 4000)
+            return
+        self.open_path(p)
 
     # ------------------------------------------------------------ dictionary
     def _custom_mtime(self):
@@ -173,6 +332,7 @@ class App:
         self.root = root = tk.Tk(className="Proof-press")
         root.report_callback_exception = self.on_tk_error
         root.title(c.APP_NAME)
+        self.build_menubar()
         try:
             icon = Path(__file__).resolve().parent / "assets" / "proof-press-256.png"
             if icon.exists():
@@ -375,6 +535,30 @@ class App:
         root.bind("<FocusIn>", self.on_focus)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
+    def build_menubar(self):
+        bar = tk.Menu(self.root)
+        fm = tk.Menu(bar, tearoff=0)
+        fm.add_command(label="Open folder…", accelerator="Ctrl+O", command=self.open_folder_dialog)
+        self.recent_menu = tk.Menu(fm, tearoff=0)
+        fm.add_cascade(label="Recent folders", menu=self.recent_menu)
+        fm.add_command(label="Show folder in file manager", command=lambda: self.open_path(self.folder))
+        fm.add_separator()
+        fm.add_command(label="Export master text + names index…", command=self.export)
+        fm.add_separator()
+        fm.add_command(label="Quit", accelerator="Ctrl+Q", command=self.close)
+        bar.add_cascade(label="File", menu=fm)
+        hm = tk.Menu(bar, tearoff=0)
+        hm.add_command(label="Keyboard shortcuts", command=self.show_shortcuts)
+        hm.add_command(label="What's new", command=self.show_changelog)
+        hm.add_separator()
+        hm.add_command(label="Open settings folder", command=lambda: self.open_path(c.ensure_config_files()))
+        hm.add_command(label="Open error log", command=self.open_error_log)
+        hm.add_separator()
+        hm.add_command(label=f"About {c.APP_NAME}", command=self.show_about)
+        bar.add_cascade(label="Help", menu=hm)
+        self.root.config(menu=bar)
+        self.build_recent_menu()
+
     def build_case_menu(self, parent):
         m = tk.Menu(parent, tearoff=0)
         m.add_command(label="ALL CAPS", command=lambda: self.change_case("upper"))
@@ -531,7 +715,7 @@ class App:
         self.rev_var.set(it.name in self.reviewed)
         self.analyze()
         self.refresh_visible()
-        self.root.title(f"{c.APP_NAME} — {it.name}")
+        self.root.title(f"{c.APP_NAME} — {self.folder.name} — {it.name}")
         self.canvas.delete("follow")
         if not self.boxes:
             self.note("No image-follow map for this clipping yet (Tools ▸ Build image-follow map).", 6000)
@@ -747,6 +931,10 @@ class App:
             self.manual_save()
         elif k in ("f", "h"):
             self.find_replace()
+        elif k == "o":
+            self.open_folder_dialog()
+        elif k == "q":
+            self.close()
         else:
             return None
         return "break"
@@ -763,6 +951,10 @@ class App:
             self.manual_save()
         elif k in ("f", "h"):
             self.find_replace()
+        elif k == "o":
+            self.open_folder_dialog()
+        elif k == "q":
+            self.close()
         else:
             return None
         return "break"
@@ -1811,9 +2003,7 @@ class App:
             self.open_path(self.folder / "exports")
 
     def open_path(self, p):
-        try:
-            subprocess.Popen(["xdg-open", str(p)])
-        except OSError:
+        if not c.open_in_system(p):
             messagebox.showinfo("Open", f"Open this yourself:\n{p}", parent=self.root)
 
     def edit_file(self, name):
@@ -1851,10 +2041,13 @@ def choose_folder() -> str:
 
 
 def main():
+    last = c.load_settings().get("last_folder")
     if len(sys.argv) > 1:
         folder = sys.argv[1]
     elif has_work(Path(".")):
         folder = "."
+    elif last and has_work(Path(last)):                # reopen where you left off
+        folder = last
     else:
         folder = choose_folder()
     App(folder).run()
