@@ -77,7 +77,8 @@ jobs:
             review_clippings.py
           $app = "dist\Proof-Press"
           Copy-Item -Recurse C:\Tesseract-OCR "$app\tesseract"
-          Remove-Item -Recurse -Force "$app\tesseract\doc", "$app\tesseract\tessdata\configs", "$app\tesseract\tessdata\tessconfigs" -ErrorAction SilentlyContinue
+          # (tessdata\configs must stay: it holds the "tsv" output setting used for word positions)
+          Remove-Item -Recurse -Force "$app\tesseract\doc" -ErrorAction SilentlyContinue
           Get-ChildItem "$app\tesseract" -Filter "*uninstall*" | Remove-Item -Force
           Copy-Item USER-GUIDE.md, CHANGELOG.txt, THIRD-PARTY-NOTICES.txt $app
           if (Test-Path LICENSE) { Copy-Item LICENSE $app }
