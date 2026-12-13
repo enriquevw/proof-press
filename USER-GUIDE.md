@@ -33,7 +33,7 @@ already have text works without it.
 The first time, a welcome window offers two choices:
 
 - **Open a folder…** Pick a folder with your clipping images (PNG, JPG or TIFF).
-- **Try the sample clippings:** a few historical clippings to practise on. They are copied to a
+- **Try the sample clippings:** five historical clippings (the Titanic, and Porfirio Díaz's resignation) to practise on. They are copied to a
   folder called *Proof-Press samples* in your home folder, so you can't break anything.
 
 After that, Proof-Press reopens the last folder you used. Use **File ▸ Open folder…** (Ctrl+O) or
@@ -127,6 +127,14 @@ viewer. (If a clipping says it has no image-follow map, use **Tools ▸ Build im
 
 Months can be numbers or names in Spanish or English. Other file names still work; they are just
 used as they are.
+
+**Don't know the exact date?** Leave out what you don't know, and add `CA-` in front if it's an estimate:
+
+    THE-SUN_1912-APRIL_HEADLINE.png              → The Sun, abril 1912.
+    UNIDENTIFIED-NEWSPAPER_CA-1912_HEADLINE.png  → Unidentified Newspaper, ca. 1912.
+
+The sample clippings use this, since we don't know exactly where they came from (see
+`samples/SOURCES.txt`).
 
 
 ## 8. Your own lists

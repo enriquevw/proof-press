@@ -1,0 +1,44 @@
+SAMPLE CLIPPINGS: WHERE THEY COME FROM
+
+These five images were downloaded from the web for testing Proof-Press. Their provenance is NOT
+known: we do not know which newspaper, city, page or exact date each came from. They are included
+only as practice material.
+
+Dates marked "ca." in the file names (and so in the citations) are ESTIMATES worked out from what
+the text itself says. Please don't cite these as sources. If you identify any of them, the file
+name is the place to fix it (see USER-GUIDE.md, "Exporting").
+
+All the material is more than 95 years old (1911-1914).
+
+The text in clean/ is straight OCR, not proofread: practising on it is the point.
+
+
+1. UNIDENTIFIED-NEWSPAPER_CA-1912_TITANIC-45000-TON-MONSTER-READY-FOR-SERVICE.jpg
+   Estimate: between June 1911 and early April 1912, probably early 1912.
+   Why: the Olympic is "already in commission" (she entered service in June 1911) and the Titanic
+   is still at Belfast "preparatory to her trials" (held at the start of April 1912).
+   Layout note: text wraps around a photograph. Read as one block; automatic column detection
+   gets confused by the picture.
+
+2. UNIDENTIFIED-NEWSPAPER_CA-1912-APRIL-16_TITANIC-TWO-MILES-DEEP_also-600000-IN-PEARLS-ABOARD.jpg
+   Estimate: 16 or 17 April 1912.
+   Why: the reports are datelined Halifax, April 15 and London, April 16 (Tuesday). An
+   advertisement with a Fulton Street address suggests a New York paper.
+   Layout note: two unrelated stories side by side; a good test of column detection.
+
+3. UNIDENTIFIED-NEWSPAPER_CA-1912-APRIL_ORDERED-TO-ROW-HARDER.jpg
+   Estimate: April 1912, a few days after the sinking.
+   Why: survivors' accounts "according to one of the first passengers ashore"; the Carpathia
+   reached New York on 18 April 1912.
+
+4. UNIDENTIFIED-NEWSPAPER_CA-1914-OCTOBER_SURVIVOR-OF-DISASTER-WEDS-TITANIC-WIDOW.jpg
+   Estimate: autumn 1914, probably October.
+   Why: Eloise Hughes Smith and Robert Williams Daniel married in August 1914; the article says the
+   news was announced "yesterday", after the groom had been held up in Europe by the outbreak of
+   the war. Mentions of "this city" and the Richmond Hotel suggest a Richmond, Virginia paper.
+   Note: the article itself gives two wedding dates (August 18 and August 22).
+
+5. MEXICO_UNIDENTIFIED-SOURCE_1911-MAYO-25_RENUNCIA-DEL-GRAL-PORFIRIO-DIAZ_typewritten-copy-of-the-letter.jpg
+   Date: 25 May 1911 is the date of Porfirio Díaz's resignation letter itself. This image is a
+   typewritten copy of it, of unknown origin and date; it is not a newspaper clipping.
+   Layout note: typewritten text in Spanish; read as one block.

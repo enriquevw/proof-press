@@ -21,7 +21,7 @@ from pathlib import Path
 # Internal id (config folder name). The display name can change without moving anything.
 APP_ID = "clipping-review"
 APP_NAME = "Proof-Press"
-APP_VERSION = "0.7"
+APP_VERSION = "0.8"
 APP_AUTHOR = "Enrique Woolfolk"
 APP_EMAIL = "hola@enriquewoolfolk.com"
 APP_TAGLINE = "Proofread OCR'd newspaper clippings next to the image."

@@ -39,7 +39,8 @@ MONTHS = {
 }
 SPANISH_MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
                   "septiembre", "octubre", "noviembre", "diciembre"]
-DATE_PART = re.compile(r"(\d{4})-(\d{1,2}|[^\W\d_]+)-(\d{1,2})")
+# 1912-ABRIL-16, 1912-04, 1912, and CA-1912... for estimated dates ("circa")
+DATE_PART = re.compile(r"(?:(ca)-)?(\d{4})(?:-(\d{1,2}|[^\W\d_]+)(?:-(\d{1,2}))?)?", re.I)
 DATE_LOOSE = re.compile(r"(\d{4})\s*[-_ ]\s*(\d{1,2}|[^\W\d_]+)\s*[-_ ]\s*(\d{1,2})")
 
 
@@ -61,7 +62,7 @@ def parse_citation(stem):
     di, m = None, None
     for i, p in enumerate(parts):
         mm = DATE_PART.fullmatch(p)
-        if mm and _month(mm.group(2)):
+        if mm and 1400 <= int(mm.group(2)) <= time.localtime().tm_year + 1 and (mm.group(3) is None or _month(mm.group(3))):
             di, m = i, mm
             break
     if m is None:
@@ -71,8 +72,13 @@ def parse_citation(stem):
             date_txt = f"{d} {SPANISH_MONTHS[mo - 1]} {y}"
             return {"citation": f"{stem} ({date_txt})", "sort": (y, mo, d, stem), "date": f"{y:04d}-{mo:02d}-{d:02d}"}
         return {"citation": stem, "sort": (9999, 0, 0, stem), "date": ""}
-    y, mo, d = int(m.group(1)), _month(m.group(2)), int(m.group(3))
-    date_txt = f"{d} {SPANISH_MONTHS[mo - 1]} {y}"
+    ca, y = bool(m.group(1)), int(m.group(2))
+    mo = _month(m.group(3)) if m.group(3) else 0
+    d = int(m.group(4)) if m.group(4) else 0
+    date_txt = " ".join(x for x in (str(d) if d else "", SPANISH_MONTHS[mo - 1] if mo else "", str(y)) if x)
+    iso = f"{y:04d}" + (f"-{mo:02d}" if mo else "") + (f"-{d:02d}" if d else "")
+    if ca:
+        date_txt, iso = "ca. " + date_txt, "ca. " + iso
     before, after = parts[:di], parts[di + 1:]
     paper = _title(before[-1]) if before else ""
     place = ", ".join(_title(p) for p in reversed(before[:-1])) if len(before) > 1 else ""
@@ -93,7 +99,7 @@ def parse_citation(stem):
         cite += f" “{headline}”"
     if extra:
         cite += f" — {extra}"
-    return {"citation": cite, "sort": (y, mo, d, stem), "date": f"{y:04d}-{mo:02d}-{d:02d}"}
+    return {"citation": cite, "sort": (y, mo, d, stem), "date": iso}
 
 
 # --------------------------------------------------------------------- names

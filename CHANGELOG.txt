@@ -1,5 +1,13 @@
 PROOF-PRESS CHANGELOG
 
+0.8  (2026-12-13)
+  New
+  - Sample clippings (samples/): four Titanic pieces from 1911-1914 and Porfirio Díaz's 1911 resignation
+    letter, with OCR already done, so they can be tried without installing Tesseract. Their origin is
+    unknown; samples/SOURCES.txt explains the estimated dates and how they were worked out.
+  - Partial and estimated dates in file names: 1912-APRIL (month only), 1912 (year only), and CA-1912...
+    for estimates, shown as "ca." in citations and still sorted by date.
+
 0.7  (2026-12-13)
   New
   - OCR from inside the app. Opening a folder whose images have no text offers to read them: choose
