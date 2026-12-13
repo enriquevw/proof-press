@@ -21,7 +21,7 @@ from pathlib import Path
 # Internal id (config folder name). The display name can change without moving anything.
 APP_ID = "clipping-review"
 APP_NAME = "Proof-Press"
-APP_VERSION = "0.6"
+APP_VERSION = "0.7"
 APP_AUTHOR = "Enrique Woolfolk"
 APP_EMAIL = "hola@enriquewoolfolk.com"
 APP_TAGLINE = "Proofread OCR'd newspaper clippings next to the image."
@@ -786,6 +786,25 @@ def pick_scale(width: int, upscale) -> int:
 # ----------------------------------------------------------------------- OCR
 def have_tesseract() -> bool:
     return shutil.which("tesseract") is not None
+
+
+def tesseract_langs() -> set[str]:
+    """Languages Tesseract can read here (empty if it is missing)."""
+    try:
+        r = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {l.strip() for l in (r.stdout + r.stderr).splitlines()[1:] if l.strip() and " " not in l.strip()}
+
+
+def tesseract_install_hint() -> str:
+    if sys.platform == "darwin":
+        return ("Install it with MacPorts:  sudo port install tesseract tesseract-spa tesseract-eng\n"
+                "(or with Homebrew on newer Macs:  brew install tesseract tesseract-lang)")
+    if sys.platform.startswith("win"):
+        return ("Install it from the UB Mannheim build (github.com/UB-Mannheim/tesseract/wiki), ticking Spanish\n"
+                "under \"Additional language data\", and let it add Tesseract to your PATH.")
+    return "Install it with:  sudo apt install tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng"
 
 
 def _tesseract(img, lang, psm, threads=1):

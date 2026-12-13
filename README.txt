@@ -9,7 +9,8 @@ INSTALL (once)
        sh ~/proof-press/install.sh      <- adds Proof-Press + icon to your app menu
 
 USE
-  1) OCR a folder of clippings (columns detected automatically, all cores but one, low priority):
+  1) OCR: open a folder in Proof-Press and it offers to read the images. Or, from the Terminal,
+     OCR a folder of clippings (columns detected automatically, all cores but one, low priority):
        cd /path/to/clippings && python3 ~/proof-press/ocr_clean.py
      Options: -l spa+eng  --no-columns  --force  --only FILE.png  --redetect  --debug  --jobs N  --upscale 2
   2) Proofread: open Proof-Press from the app menu (it asks for the folder, and remembers it),

@@ -1,5 +1,19 @@
 PROOF-PRESS CHANGELOG
 
+0.7  (2026-12-13)
+  New
+  - OCR from inside the app. Opening a folder whose images have no text offers to read them: choose
+    Spanish, Spanish + English or English, and columns or one block. A progress window shows how far it
+    has got, with Cancel. File > Run OCR on new images... reads images added later (never reviewed ones).
+  - Clear instructions for installing Tesseract (Linux, Mac or Windows) when it's missing or can't read
+    the chosen language.
+  - Welcome window on first start: Open a folder... and Try the sample clippings (copied to
+    "Proof-Press samples" in your home folder), plus recent folders.
+  - USER-GUIDE.md, also under Help > User guide.
+  Under the hood
+  - ocr_clean.py's work is now shared functions (plan_tasks, run_batch) used by both the command and the
+    window. OCR workers start fresh ("spawn"), the same way on Linux, Mac and Windows.
+
 0.6  (2026-12-13)
   New
   - Menu bar with File and Help menus (the toolbar is unchanged).

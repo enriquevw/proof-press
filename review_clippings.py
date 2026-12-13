@@ -19,6 +19,7 @@ Keys:  Ctrl+Enter  save, mark reviewed, next        Alt+Right  skip ahead (nothi
 from __future__ import annotations
 
 import contextlib
+import os
 import queue
 import re
 import shutil
@@ -39,6 +40,7 @@ except ImportError:
     sys.exit("This needs Pillow with Tk support:  sudo apt install python3-pil.imagetk")
 
 import cliplib as c
+import ocr_clean as ocr
 import textools as tt
 
 PRESETS = {
@@ -86,6 +88,167 @@ def make_idx(content: str):
         i = bisect_right(starts, off) - 1
         return f"{i + 1}.{off - starts[i]}"
     return idx
+
+
+LANG_CHOICES = [("Spanish", "spa"), ("Spanish + English", "spa+eng"), ("English", "eng")]
+LANG_NAMES = {"spa": "Spanish", "eng": "English"}
+APP_DIR = Path(__file__).resolve().parent
+SAMPLES_DIR = APP_DIR / "samples"
+
+
+def images_without_text(folder: Path) -> list:
+    clean = Path(folder) / "clean"
+    return [p for p in c.list_images(folder) if not (clean / f"{p.stem}.txt").exists()]
+
+
+def prepare_samples() -> Path | None:
+    """Copy the bundled sample clippings to a folder of the user's own (so the app folder stays clean)."""
+    if not SAMPLES_DIR.is_dir() or not c.list_images(SAMPLES_DIR):
+        return None
+    dest = Path.home() / "Proof-Press samples"
+    if not dest.exists():
+        shutil.copytree(SAMPLES_DIR, dest)
+    return dest
+
+
+class OcrRunner:
+    """Ask for OCR options, OCR the images that have no text yet, and show progress with Cancel.
+
+    on_done(result) gets run_batch's result dict, or None if the user backed out before starting.
+    """
+
+    def __init__(self, parent, folder, on_done, settings, dic=None, intro=None):
+        self.parent, self.folder, self.on_done = parent, Path(folder), on_done
+        self.settings, self.dic = settings, dic
+        self.todo = images_without_text(self.folder)
+        self.cancel = threading.Event()
+        self.q: queue.Queue = queue.Queue()
+        if not c.have_tesseract():
+            messagebox.showinfo("OCR", "Proof-Press needs Tesseract to read text from images, and it is not installed.\n\n"
+                                + c.tesseract_install_hint() + "\n\nThen open the folder again.", parent=parent)
+            on_done(None)
+            return
+        self.win = tk.Toplevel(parent)
+        self.win.title("Read text from images (OCR)")
+        self.win.transient(parent)
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self.back_out)
+        self.ask(intro)
+
+    def ask(self, intro):
+        f = self.frame = tk.Frame(self.win, padx=18, pady=14)
+        f.pack(fill="both")
+        n = len(self.todo)
+        tk.Label(f, justify="left", wraplength=420, text=intro or
+                 f"{n} image{'s' if n != 1 else ''} in “{self.folder.name}” {'have' if n != 1 else 'has'} no text yet. "
+                 "Proof-Press can read the text from them now (OCR).").pack(anchor="w", pady=(0, 10))
+        tk.Label(f, text="Language of the clippings", font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
+        self.lang = tk.StringVar(value=self.settings.get("lang", "spa") if self.settings.get("lang") in
+                                 [v for _, v in LANG_CHOICES] else "spa")
+        for label, val in LANG_CHOICES:
+            tk.Radiobutton(f, text=label, variable=self.lang, value=val).pack(anchor="w", padx=10)
+        tk.Label(f, text="Layout", font=("TkDefaultFont", 10, "bold")).pack(anchor="w", pady=(8, 0))
+        self.columns = tk.BooleanVar(value=self.settings.get("ocr_columns", True))
+        tk.Radiobutton(f, text="Newspaper columns: find them automatically", variable=self.columns, value=True).pack(anchor="w", padx=10)
+        tk.Radiobutton(f, text="One block of text per image", variable=self.columns, value=False).pack(anchor="w", padx=10)
+        tk.Label(f, fg="#555", justify="left", wraplength=420,
+                 text="You can fix a clipping's columns later with Re-OCR… Clippings you have marked reviewed are never redone."
+                 ).pack(anchor="w", pady=(8, 0))
+        b = tk.Frame(f, pady=10)
+        b.pack()
+        tk.Button(b, text="Start", default="active", font=("TkDefaultFont", 10, "bold"), command=self.start).pack(side="left", padx=4)
+        tk.Button(b, text="Not now", command=self.back_out).pack(side="left", padx=4)
+        self.win.bind("<Return>", lambda e: self.start())
+        self.win.bind("<Escape>", lambda e: self.back_out())
+
+    def back_out(self):
+        self.win.destroy()
+        self.on_done(None)
+
+    def start(self):
+        lang = self.lang.get()
+        have = c.tesseract_langs()
+        missing = [x for x in lang.split("+") if have and x not in have]
+        if missing:
+            names = " and ".join(LANG_NAMES.get(x, x) for x in missing)
+            messagebox.showinfo("OCR", f"Tesseract is installed but can't read {names} yet.\n\n"
+                                + c.tesseract_install_hint(), parent=self.win)
+            return
+        self.settings.update(lang=lang, ocr_columns=self.columns.get())
+        c.save_settings(self.settings)
+        tasks = ocr.plan_tasks(self.folder, lang, None, self.settings.get("upscale", "auto"), self.columns.get(),
+                               log=lambda m: None)
+        self.total = len(tasks)
+        if not tasks:
+            self.win.destroy()
+            self.on_done({"done": [], "errors": [], "flags": 0, "cancelled": False})
+            return
+        # switch the window to progress
+        self.frame.destroy()
+        self.win.unbind("<Return>")
+        self.win.bind("<Escape>", lambda e: self.stop())
+        self.win.protocol("WM_DELETE_WINDOW", self.stop)
+        f = tk.Frame(self.win, padx=18, pady=14)
+        f.pack(fill="both")
+        self.msg = tk.Label(f, text=f"Reading 0 of {self.total}…", font=("TkDefaultFont", 10, "bold"), anchor="w")
+        self.msg.pack(fill="x")
+        self.bar = ttk.Progressbar(f, length=420, maximum=self.total, mode="determinate")
+        self.bar.pack(pady=8)
+        self.cur = tk.Label(f, text="", fg="#555", anchor="w", width=60)
+        self.cur.pack(fill="x")
+        self.stop_btn = tk.Button(f, text="Cancel", command=self.stop)
+        self.stop_btn.pack(pady=(10, 0))
+        self.t0 = time.time()
+        dic = self.dic if (self.dic is not None and self.dic.loaded) else None
+
+        def work():
+            try:
+                res = ocr.run_batch(self.folder, tasks, lang, ocr.default_jobs(), dic=dic, log=lambda m: None,
+                                    progress=lambda d, t, n, e: self.q.put(("step", d, n, e)),
+                                    cancelled=self.cancel.is_set)
+                self.q.put(("end", res))
+            except Exception as ex:                      # shown in the window
+                self.q.put(("end", {"done": [], "errors": [("(all)", str(ex))], "flags": 0, "cancelled": False}))
+        threading.Thread(target=work, daemon=True).start()
+        self.win.after(150, self.poll)
+
+    def stop(self):
+        if not self.cancel.is_set():
+            self.cancel.set()
+            self.stop_btn.config(state="disabled")
+            self.msg.config(text="Stopping after the images being read now…")
+
+    def poll(self):
+        while True:
+            try:
+                m = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if m[0] == "step":
+                _, d, name, err = m
+                self.bar["value"] = d
+                if not self.cancel.is_set():
+                    left = (time.time() - self.t0) / d * (self.total - d) if d else 0
+                    eta = f" · about {int(left // 60)} min {int(left % 60)} s left" if d and left > 5 else ""
+                    self.msg.config(text=f"Reading {d} of {self.total}{eta}")
+                self.cur.config(text=("Problem with " if err else "Done: ") + name)
+            else:
+                self.finish(m[1])
+                return
+        self.win.after(150, self.poll)
+
+    def finish(self, res):
+        self.win.destroy()
+        done, errs = len(res["done"]), res["errors"]
+        if errs or res["cancelled"]:
+            lines = [f"{done} image{'s' if done != 1 else ''} read."]
+            if res["cancelled"]:
+                lines.append("Stopped before the rest; File ▸ Run OCR on new images… continues later.")
+            if errs:
+                lines.append(f"{len(errs)} could not be read:")
+                lines += [f"  {n}: {e[:120]}" for n, e in errs[:8]]
+            messagebox.showinfo("OCR", "\n".join(lines), parent=self.parent)
+        self.on_done(res)
 
 
 SHORTCUTS = [
@@ -162,6 +325,9 @@ class App:
         self.remember_folder(self.folder)
         self.refresh_visible()
         self.load(self.index)
+        new = len(images_without_text(self.folder))
+        if new:
+            self.note(f"{new} image(s) here have no text yet: File ▸ Run OCR on new images…", 12000)
         self.root.after(300, self.poll_dict)
         self.root.after(150, self.poll_jobs)
         self.root.after(60000, self.autosave)
@@ -211,8 +377,12 @@ class App:
             self.remember_folder(self.folder)            # drops it from Recent
             return
         if not self.clipping_items(folder.resolve()):
-            messagebox.showinfo(c.APP_NAME, "That folder has no OCR text yet (no clean/ folder with matching text files).\n"
-                                "Run  python3 ocr_clean.py  inside it first, or pick another folder.", parent=self.root)
+            if not c.list_images(folder):
+                messagebox.showinfo(c.APP_NAME, "There are no clipping images (PNG, JPG or TIFF) in that folder.", parent=self.root)
+                return
+            if not self.settle():
+                return
+            self.start_ocr(folder, then_open=True)
             return
         if not self.settle():
             return
@@ -225,7 +395,52 @@ class App:
         self.remember_folder(self.folder)
         self.refresh_visible()
         self.load(self.index)
-        self.note(f"Opened {self.folder.name}: {len(self.items)} clippings.", 5000)
+        new = len(images_without_text(self.folder))
+        self.note(f"Opened {self.folder.name}: {len(self.items)} clippings."
+                  + (f"  {new} new image(s) have no text yet: File ▸ Run OCR on new images…" if new else ""), 9000)
+
+    def start_ocr(self, folder, then_open=False):
+        """OCR the images without text in `folder`; then open it, or refresh the current folder."""
+        if self.job_running:
+            self.note("An OCR job is already running.", 4000)
+            return
+        self.job_running = True
+        folder = Path(folder).resolve()
+
+        def done(res):
+            self.job_running = False
+            if res is None:
+                return
+            if then_open:
+                if self.clipping_items(folder):
+                    self.open_folder(folder)
+            else:
+                self.refresh_folder()
+                if res["done"]:
+                    self.note(f"OCR finished: {len(res['done'])} new clipping(s) ready.", 8000)
+        OcrRunner(self.root, folder, done, self.settings, self.dic if self.dic_ready else None)
+
+    def ocr_new_images(self):
+        if not images_without_text(self.folder):
+            self.note("Every image in this folder already has text.", 4000)
+            return
+        if self.settle():
+            self.start_ocr(self.folder)
+
+    def refresh_folder(self):
+        """Re-read the folder after new clippings were added, staying on the current clipping."""
+        cur = self.items[self.index].name
+        self.read_folder(self.folder)
+        self.index = next((i for i, p in enumerate(self.items) if p.name == cur), self.index)
+        self.refresh_visible()
+        self.load(self.index)
+
+    def open_samples(self):
+        dest = prepare_samples()
+        if dest is None:
+            messagebox.showinfo(c.APP_NAME, "This copy of Proof-Press has no sample clippings.", parent=self.root)
+            return
+        self.open_folder(dest)
 
     def build_recent_menu(self):
         m = getattr(self, "recent_menu", None)
@@ -284,6 +499,13 @@ class App:
         except OSError:
             content = "CHANGELOG.txt was not found next to the program."
         self.text_window(f"{c.APP_NAME}: what's new", content)
+
+    def show_guide(self):
+        try:
+            content = (APP_DIR / "USER-GUIDE.md").read_text(encoding="utf-8")
+        except OSError:
+            content = "USER-GUIDE.md was not found next to the program."
+        self.text_window(f"{c.APP_NAME}: user guide", content, "760x640")
 
     def show_shortcuts(self):
         lines = []
@@ -543,12 +765,17 @@ class App:
         fm.add_cascade(label="Recent folders", menu=self.recent_menu)
         fm.add_command(label="Show folder in file manager", command=lambda: self.open_path(self.folder))
         fm.add_separator()
+        fm.add_command(label="Run OCR on new images…", command=self.ocr_new_images)
+        fm.add_separator()
         fm.add_command(label="Export master text + names index…", command=self.export)
         fm.add_separator()
         fm.add_command(label="Quit", accelerator="Ctrl+Q", command=self.close)
         bar.add_cascade(label="File", menu=fm)
         hm = tk.Menu(bar, tearoff=0)
+        hm.add_command(label="User guide", command=self.show_guide)
         hm.add_command(label="Keyboard shortcuts", command=self.show_shortcuts)
+        if SAMPLES_DIR.is_dir():
+            hm.add_command(label="Open the sample clippings", command=self.open_samples)
         hm.add_command(label="What's new", command=self.show_changelog)
         hm.add_separator()
         hm.add_command(label="Open settings folder", command=lambda: self.open_path(c.ensure_config_files()))
@@ -2019,28 +2246,71 @@ def has_work(folder: Path) -> bool:
     return (folder / "clean").is_dir() and any(c.list_images(folder))
 
 
-def choose_folder() -> str:
-    """Launched from the app menu: ask which clippings folder to open."""
-    root = tk.Tk()
-    root.withdraw()
+def welcome() -> str:
+    """First screen when there is no folder to reopen: open a folder (OCR it if needed) or try the samples."""
+    c.ensure_config_files()
     st = c.load_settings()
-    start = st.get("last_folder") or str(Path.home())
-    while True:
-        picked = filedialog.askdirectory(title="Proof-Press: choose the folder with your clippings (it needs a clean/ folder)",
-                                         initialdir=start, mustexist=True)
-        if not picked:
-            sys.exit(0)
-        if has_work(Path(picked)):
-            st["last_folder"] = picked
-            c.save_settings(st)
+    root = tk.Tk(className="Proof-press")
+    root.title(f"Welcome to {c.APP_NAME}")
+    root.resizable(False, False)
+    chosen = {"folder": None}
+    icon = APP_DIR / "assets" / "proof-press-128.png"
+    f = tk.Frame(root, padx=32, pady=22)
+    f.pack()
+    if icon.exists():
+        root._img = tk.PhotoImage(file=str(icon))
+        root.iconphoto(True, root._img)
+        tk.Label(f, image=root._img).pack()
+    tk.Label(f, text=f"Welcome to {c.APP_NAME}", font=("TkDefaultFont", 16, "bold")).pack(pady=(8, 2))
+    tk.Label(f, text=c.APP_TAGLINE).pack()
+    tk.Label(f, justify="left", pady=14, text=(
+        "1.  Put your clipping images (PNG, JPG or TIFF) in a folder.\n"
+        "2.  Open the folder. Proof-Press reads the text from each image (OCR).\n"
+        "3.  Proofread each clipping next to its image, then export it all with citations.")).pack()
+    status = tk.Label(f, fg="#555")
+
+    def use(folder):
+        folder = Path(folder).resolve()
+        if App.clipping_items(folder):
+            chosen["folder"] = str(folder)
             root.destroy()
-            return picked
-        start = picked
-        messagebox.showinfo("Proof-Press", "That folder has no clean/ folder with OCR text yet.\n"
-                            "Run  python3 ocr_clean.py  inside it first, or pick another folder.")
+        elif not c.list_images(folder):
+            messagebox.showinfo(c.APP_NAME, "There are no clipping images (PNG, JPG or TIFF) in that folder.", parent=root)
+        else:
+            OcrRunner(root, folder, lambda res: use(folder) if res and App.clipping_items(folder) else None, st)
+
+    def pick():
+        p = filedialog.askdirectory(parent=root, title="Open a clippings folder", mustexist=True,
+                                    initialdir=st.get("last_folder") or str(Path.home()))
+        if p:
+            use(p)
+
+    def samples():
+        d = prepare_samples()
+        if d:
+            use(d)
+
+    b = tk.Frame(f)
+    b.pack(pady=(0, 6))
+    tk.Button(b, text="Open a folder…", font=("TkDefaultFont", 10, "bold"), command=pick).pack(side="left", padx=4)
+    if SAMPLES_DIR.is_dir():
+        tk.Button(b, text="Try the sample clippings", command=samples).pack(side="left", padx=4)
+    recent = [r for r in st.get("recent_folders", []) if Path(r).is_dir()]
+    if recent:
+        tk.Label(f, text="Recent folders", font=("TkDefaultFont", 10, "bold")).pack(pady=(12, 2))
+        for r in recent:
+            tk.Button(f, text=r, relief="flat", fg="#1a5fb4", cursor="hand2", command=lambda r=r: use(r)).pack()
+    status.pack()
+    root.protocol("WM_DELETE_WINDOW", root.destroy)
+    root.mainloop()
+    if not chosen["folder"]:
+        sys.exit(0)
+    return chosen["folder"]
 
 
 def main():
+    import multiprocessing
+    multiprocessing.freeze_support()                     # needed once the app is bundled (Windows / Mac)
     last = c.load_settings().get("last_folder")
     if len(sys.argv) > 1:
         folder = sys.argv[1]
@@ -2049,7 +2319,7 @@ def main():
     elif last and has_work(Path(last)):                # reopen where you left off
         folder = last
     else:
-        folder = choose_folder()
+        folder = welcome()
     App(folder).run()
 
 
