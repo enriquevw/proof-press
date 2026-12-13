@@ -1,0 +1,5 @@
+PROOF-PRESS CHANGELOG
+
+0.3  (baseline)
+  OCR with column detection, review window with image-follows-text, dictionary / spell-check highlights,
+  Find & Replace, split-word fixer, Re-OCR with draggable column lines, export with citations and names index.
