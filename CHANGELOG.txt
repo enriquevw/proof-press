@@ -1,5 +1,10 @@
 PROOF-PRESS CHANGELOG
 
+0.4.1  (2026-12-12)
+  Fixed
+  - One Ctrl+Z now undoes a whole replacement (paste over a selection, change case, special characters,
+    replace, spacing cleanup) instead of leaving a gap after the first press.
+
 0.4  (2026-10-18)
   New
   - Change case on the selection: ALL CAPS, Sentence case, Title Caps (English / Spanish small words).

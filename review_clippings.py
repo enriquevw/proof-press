@@ -18,6 +18,7 @@ Keys:  Ctrl+Enter  save, mark reviewed, next        Alt+Right  skip ahead (nothi
 """
 from __future__ import annotations
 
+import contextlib
 import queue
 import re
 import shutil
@@ -394,11 +395,10 @@ class App:
 
     def insert_char(self, ch):
         t = self.text
-        t.edit_separator()
-        if t.tag_ranges("sel"):
-            t.delete("sel.first", "sel.last")           # selecting a typed "o" and clicking º replaces it
-        t.insert("insert", ch)
-        t.edit_separator()
+        with self.one_undo_step():
+            if t.tag_ranges("sel"):
+                t.delete("sel.first", "sel.last")           # selecting a typed "o" and clicking º replaces it
+            t.insert("insert", ch)
         t.focus_force()
 
     # ----------------------------------------------------------------- errors
@@ -683,8 +683,20 @@ class App:
         t.clipboard_clear()
         t.clipboard_append(s)
         if cut:
-            t.edit_separator()
-            t.delete("sel.first", "sel.last")
+            with self.one_undo_step():
+                t.delete("sel.first", "sel.last")
+
+    @contextlib.contextmanager
+    def one_undo_step(self):
+        """Make a delete + insert undo together with one Ctrl+Z."""
+        t = self.text
+        auto = t.cget("autoseparators")
+        t.edit_separator()
+        t.configure(autoseparators=False)
+        try:
+            yield
+        finally:
+            t.configure(autoseparators=auto)
             t.edit_separator()
 
     def do_paste(self):
@@ -693,12 +705,11 @@ class App:
             data = t.clipboard_get()
         except tk.TclError:
             return
-        t.edit_separator()
-        if t.tag_ranges("sel"):
-            t.delete("sel.first", "sel.last")           # paste replaces the selection
-        t.insert("insert", data)
-        t.see("insert")
-        t.edit_separator()
+        with self.one_undo_step():
+            if t.tag_ranges("sel"):
+                t.delete("sel.first", "sel.last")           # paste replaces the selection
+            t.insert("insert", data)
+            t.see("insert")
 
     def do_undo(self, redo=False):
         try:
@@ -823,8 +834,9 @@ class App:
 
     def replace_range(self, a, b, new):
         t = self.text
-        t.delete(f"1.0+{a}c", f"1.0+{b}c")
-        t.insert(f"1.0+{a}c", new)
+        with self.one_undo_step():
+            t.delete(f"1.0+{a}c", f"1.0+{b}c")
+            t.insert(f"1.0+{a}c", new)
 
     def add_word(self, w):
         self.dic.add_custom(w)
@@ -856,10 +868,9 @@ class App:
         if new == s:
             self.note("Already in that case.", 2500)
             return
-        t.edit_separator()
-        t.delete(a, b)
-        t.insert(a, new)
-        t.edit_separator()
+        with self.one_undo_step():
+            t.delete(a, b)
+            t.insert(a, new)
         end = f"{a}+{len(new)}c"
         t.tag_add("sel", a, end)
         t.mark_set("insert", end)
@@ -948,10 +959,9 @@ class App:
             cur = None
         if cur is not None and pat.fullmatch(cur):
             new = self.fr["repl"].get()
-            t.edit_separator()
-            t.delete(a, b)
-            t.insert(a, new)
-            t.edit_separator()
+            with self.one_undo_step():
+                t.delete(a, b)
+                t.insert(a, new)
             t.tag_remove("sel", "1.0", "end")
             t.mark_set("insert", f"{a}+{len(new)}c")
         self.find_step(True)
@@ -1112,10 +1122,9 @@ class App:
                     return
                 off = len(t.get("1.0", "insert"))
                 pref, _ = tt.clean_spacing(txt[:off], **k)
-                t.edit_separator()
-                t.delete("1.0", "end")
-                t.insert("1.0", new)
-                t.edit_separator()
+                with self.one_undo_step():
+                    t.delete("1.0", "end")
+                    t.insert("1.0", new)
                 t.mark_set("insert", f"1.0+{len(pref)}c")
                 t.see("insert")
                 self.note("Spacing cleaned (Ctrl+Z undoes it).")
