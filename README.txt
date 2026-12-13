@@ -1,5 +1,6 @@
-PROOF-PRESS  (version 0.4 - see CHANGELOG.txt)
+PROOF-PRESS  (what changed in each version: CHANGELOG.txt)
 OCR newspaper clippings -> clean text -> proofread next to the image.
+New here? Read USER-GUIDE.md (also in the app: Help > User guide). This file is the quick reference.
 
 INSTALL (once)
   sudo apt install tesseract-ocr tesseract-ocr-spa tesseract-ocr-eng \
