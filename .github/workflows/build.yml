@@ -72,7 +72,7 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --name Proof-Press `
             --icon assets\proof-press.ico `
             --add-data "assets;assets" --add-data "samples;samples" --add-data "dicts;dicts" `
-            --add-data "USER-GUIDE.md;." --add-data "CHANGELOG.txt;." --add-data "THIRD-PARTY-NOTICES.txt;." `
+            --add-data "USER-GUIDE.md;." --add-data "CHANGELOG.txt;." --add-data "THIRD-PARTY-NOTICES.txt;." --add-data "LICENSE;." `
             --hidden-import export_clippings --hidden-import ocr_clean --hidden-import textools `
             review_clippings.py
           $app = "dist\Proof-Press"

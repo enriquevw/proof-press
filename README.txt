@@ -59,3 +59,5 @@ Safety: reviewed clippings are never redone by --force; replaced text is kept as
         Find&Replace / Clean spacing on all clippings keep copies in clean/.undo/.
 Reviewed clippings: edits are not autosaved. Leaving the clipping asks Keep / Discard / Cancel
         (Save & Next and Ctrl+S keep). Tools > Discard changes goes back to the text as you opened it.
+
+License: MIT (see LICENSE). Included third-party software and data: THIRD-PARTY-NOTICES.txt
