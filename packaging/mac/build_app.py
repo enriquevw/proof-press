@@ -18,7 +18,7 @@ import cliplib  # noqa: E402
 
 CODE = ["review_clippings.py", "cliplib.py", "ocr_clean.py", "export_clippings.py", "textools.py"]
 FOLDERS = ["assets", "samples", "dicts"]
-DOCS = ["USER-GUIDE.md", "CHANGELOG.txt", "README.txt", "THIRD-PARTY-NOTICES.txt", "LICENSE"]
+DOCS = ["USER-GUIDE.md", "CHANGELOG.txt", "THIRD-PARTY-NOTICES.txt", "LICENSE"]
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

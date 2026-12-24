@@ -1,5 +1,8 @@
 PROOF-PRESS CHANGELOG
 
+Unreleased
+  - Friendlier README.md with a screenshot (replaces README.txt; the technical notes moved to its end).
+
 0.9  (2026-12-13)
   New
   - Windows: a ready-to-run download with Tesseract (Spanish + English) inside; nothing to install.
